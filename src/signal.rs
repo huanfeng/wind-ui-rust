@@ -751,6 +751,70 @@ impl<T: 'static> Signal<T> {
         });
         notify_changed();
     }
+
+    /// 写入新值并触发重绘，句柄已失效时为**无操作**并返回 `false`。
+    ///
+    /// `set`/`update` 对失效句柄是 debug 断言失败（release 静默丢弃）——那个不对称是给
+    /// 「写进没人看的状态 = 定义良好的空操作」定的性。本方法把「可能已死」写进了类型：
+    /// 迟到回调（后台任务完成回调持有行内信号句柄，页重建把旧页连同信号一起回收）收尾
+    /// 前先用它探活，失效即返回 `false` 并**放弃整条收尾**——收尾里往往还有读取
+    /// （`get`/`with` 对失效句柄是 panic，见 [`try_get`](Self::try_get)），只把某一次
+    /// 写换成 try_ 变体挡不住后面的读。
+    ///
+    /// 活句柄上与 `set` 完全一致（含事件期内标记 touched）；派生信号（[`map`](Self::map)
+    /// 派生的只读信号）与 `set` 一样 debug 断言，只是额外返回 `false`。
+    pub fn try_set(&self, value: T) -> bool {
+        let wrote = RT.with(|rt| {
+            let mut rt = rt.borrow_mut();
+            if let Some(slot) = rt.slot_mut(self.key) {
+                // 理由同 [`Signal::set`]。
+                if slot.derived.is_some() {
+                    debug_assert!(false, "派生信号（Signal::map）只读，请改源信号");
+                    return false;
+                }
+                slot.value = Some(Box::new(value));
+                slot.version = slot.version.wrapping_add(1);
+                true
+            } else {
+                false
+            }
+        });
+        if wrote {
+            notify_changed();
+        }
+        wrote
+    }
+
+    /// 原地修改并触发重绘，句柄已失效时 `f` 不执行、返回 `false`。
+    ///
+    /// 给「读当前值→写新值」的迟到收尾用：死句柄上先 `get` 再 `set` 会在 `get` 就炸，
+    /// 本方法把读改写原子化。活句柄上与 [`update`](Self::update) 完全一致。
+    pub fn try_update(&self, f: impl FnOnce(&mut T)) -> bool {
+        let wrote = RT.with(|rt| {
+            let mut rt = rt.borrow_mut();
+            if let Some(slot) = rt.slot_mut(self.key) {
+                // 理由同 [`Signal::set`]。
+                if slot.derived.is_some() {
+                    debug_assert!(false, "派生信号（Signal::map）只读，请改源信号");
+                    return false;
+                }
+                if let Some(v) = slot.value.as_mut().and_then(|b| b.downcast_mut::<T>()) {
+                    f(v);
+                    slot.version = slot.version.wrapping_add(1);
+                } else {
+                    debug_assert!(false, "signal 值类型与句柄不符");
+                    return false;
+                }
+            } else {
+                return false;
+            }
+            true
+        });
+        if wrote {
+            notify_changed();
+        }
+        wrote
+    }
 }
 
 impl<T: 'static> Signal<T> {
@@ -881,6 +945,42 @@ mod tests {
         let s = signal(1i32);
         s.dispose();
         let _ = s.get();
+    }
+
+    #[test]
+    fn try_write_on_live_handle_matches_set_update() {
+        let s = signal(1i32);
+        let v0 = s.version();
+        assert!(s.try_set(7));
+        assert_eq!(s.get(), 7);
+        assert_eq!(
+            s.version(),
+            v0 + 1,
+            "活句柄 try_set 应与 set 一样推进版本号"
+        );
+        assert!(s.try_update(|v| *v += 3));
+        assert_eq!(s.get(), 10);
+        assert_eq!(s.version(), v0 + 2, "try_update 也应推进版本号");
+    }
+
+    #[test]
+    fn try_write_on_disposed_handle_is_noop_false() {
+        let s = signal(1i32);
+        s.dispose();
+        assert!(!s.try_set(7), "回收后 try_set 应无操作并返回 false");
+        assert!(
+            !s.try_update(|v| *v += 3),
+            "回收后 try_update 应无操作、f 不执行"
+        );
+        assert_eq!(s.try_get(), None);
+    }
+
+    #[test]
+    #[should_panic(expected = "派生信号（Signal::map）只读")]
+    fn try_write_on_derived_signal_debug_asserts() {
+        let src = signal(1i32);
+        let derived = src.map(|v: &i32| *v as u64);
+        let _ = derived.try_set(7u64);
     }
 
     #[test]
