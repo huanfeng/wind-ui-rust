@@ -147,6 +147,21 @@ impl Runtime {
         key
     }
 
+    /// 把信号从当前收集帧摘出：之后不归属任何作用域（`dispose` 不再回收它），活到
+    /// 进程退出。不在收集帧内时是空操作（本就无主）。
+    ///
+    /// 逃生口给「生命周期超过收集帧的构建产物」用。典型：字段行内联预构建、挂到
+    /// **根层**的对话框——它的可见信号被页面侧的按钮闭包与遮罩的 `on_update` 长期
+    /// 引用，而页面行会整代回收（switcher / keyed 列表重建）；归行作用域就是随行
+    /// 死亡，挂在根层的对话框节点下一次 `on_update` 读到即 panic。
+    ///
+    /// 代价是这些信号永不回收。只给低频的长寿对象用，别拿它当默认。
+    fn detach_from_frame(&mut self, key: SlotKey) {
+        if let Some(frame) = self.frames.last_mut() {
+            frame.retain(|k| *k != key);
+        }
+    }
+
     /// 回收一个槽位：丢值、代际自增（旧句柄随之失效）、索引进空闲链。
     /// 返回是否真的回收了（句柄已失效时为 `false`，重复 dispose 因此是幂等的）。
     fn remove(&mut self, key: SlotKey) -> bool {
@@ -690,6 +705,19 @@ impl<T: 'static> Signal<T> {
         RT.with(|rt| rt.borrow_mut().remove(self.key));
     }
 
+    /// 把本信号从当前收集帧摘出：之后不归属任何作用域（[`SignalScope::dispose`]
+    /// 不再回收它），活到进程退出。不在收集帧内时是空操作（本就无主）。
+    ///
+    /// 逃生口给「生命周期超过收集帧的构建产物」用。典型：字段行内联预构建、挂到
+    /// **根层**的对话框——它的可见信号被页面侧的按钮闭包与遮罩的 `on_update` 长期
+    /// 引用，而页面行会整代回收（switcher / keyed 列表重建）；归行作用域就是随行
+    /// 死亡，挂在根层的对话框节点下一次 `on_update` 读到即 panic。
+    ///
+    /// 代价是这些信号永不回收。只给低频的长寿对象用，别拿它当默认。
+    pub fn detach(&self) {
+        RT.with(|rt| rt.borrow_mut().detach_from_frame(self.key));
+    }
+
     /// 写入新值并触发重绘。
     ///
     /// 句柄失效（槽位已回收）时 debug 断言失败、release 静默丢弃——**故意**与
@@ -945,6 +973,43 @@ mod tests {
         let s = signal(1i32);
         s.dispose();
         let _ = s.get();
+    }
+
+    /// 收集帧内创建的信号随作用域 dispose 回收；`detach` 是逃生口——同帧内创建、
+    /// 从帧里摘出后无主，作用域回收后依然活着（挂根对话框的场景：页面行回收不能
+    /// 带走它的信号）。
+    #[test]
+    fn detached_signal_escapes_collect_frame() {
+        let mut scope = SignalScope::new();
+        let (freed, owned) = scope.collect(|| {
+            let freed = signal(1i32);
+            let owned = signal(2i32);
+            freed.detach();
+            (freed, owned)
+        });
+        assert_eq!(
+            scope.len(),
+            1,
+            "detach 后收集帧不再登记它，作用域只应拥有另一个"
+        );
+        scope.dispose();
+        assert!(
+            !owned.is_alive(),
+            "collect 帧内 signal 归作用域，应随回收死亡"
+        );
+        assert!(freed.is_alive(), "detach 过的信号应活过 dispose");
+        assert_eq!(freed.get(), 1);
+        freed.set(3);
+        assert_eq!(freed.get(), 3);
+    }
+
+    /// 不在收集帧内 detach 是空操作（本就无主），信号照常活着。
+    #[test]
+    fn detach_outside_collect_frame_is_noop() {
+        let s = signal(1i32);
+        s.detach();
+        assert!(s.is_alive());
+        assert_eq!(s.get(), 1);
     }
 
     #[test]
