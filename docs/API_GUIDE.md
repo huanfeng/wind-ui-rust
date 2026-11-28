@@ -2699,7 +2699,9 @@ Element::button("设置…").on_click(move |ctx| {
 只有对子窗有意义的那几项：`resizable` / `centered` / `position` / `skip_taskbar` / `frameless` / `window_outline` /
 `min_size` / `max_size` / `bg`。
 
-**窗口尺寸上下限**（`App` 与 `Window` 同名）：`min_size(w, h)` / `max_size(w, h)` 约束的是**客户区**（逻辑 dp），用户拖拽缩放与最大化都受限；`0` 表示该轴不限，所以 `max_size(900, 0)` 只限宽。两者矛盾（某轴上限小于下限）时下限优先——窗口宁可大于上限，也不能小到操作不到内容。`resizable(false)` 的窗口固定为创建尺寸，不看这两项。Windows 走 `WM_GETMINMAXINFO`，X11 / Wayland 走 WM 尺寸提示，macOS 走 `setContentMin/MaxSize`。锁定宽高比暂不支持。
+**窗口尺寸上下限**（`App` 与 `Window` 同名）：`min_size(w, h)` / `max_size(w, h)` 约束的是**客户区**（逻辑 dp），用户拖拽缩放与最大化都受限；`0` 表示该轴不限，所以 `max_size(900, 0)` 只限宽。两者矛盾（某轴上限小于下限）时下限优先——窗口宁可大于上限，也不能小到操作不到内容。`resizable(false)` 的窗口固定为创建尺寸，不看这两项。Windows 走 `WM_GETMINMAXINFO`，X11 / Wayland 走 WM 尺寸提示，macOS 走 `setContentMin/MaxSize`。
+
+**锁定宽高比**：`aspect_ratio(16, 9)`（`App` 与 `Window` 同名）让用户**拖边 / 角缩放**时客户区保持该比例，适合有固有内容比例的应用（视频播放器、图片 / 地图查看器、画中画）。分子分母任一为 0 即不锁。只约束交互缩放：最大化、全屏、初始尺寸不受影响（初始尺寸请自己按比例给）；`resizable(false)` 的窗口忽略它。Windows 拦 `WM_SIZING`（按客户区算，标题栏与边框不计入），X11 写 `WM_NORMAL_HINTS` 的比例提示（执行看窗口管理器，主流 WM 都认），macOS 用 `setContentAspectRatio:`；**Wayland 协议没有比例约束，该后端忽略**。与 `min_size` / `max_size` 同用时，比例修正之后系统仍会按上下限钳制，所以上下限最好本身就落在比例线上。
 
 #### 指定位置与不进任务栏
 

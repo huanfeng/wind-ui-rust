@@ -26,7 +26,7 @@ use std::time::{Duration, Instant};
 
 use tiny_skia::Pixmap;
 use x11rb::connection::{Connection, RequestConnection};
-use x11rb::properties::{WmSizeHints, WmSizeHintsSpecification};
+use x11rb::properties::{AspectRatio, WmSizeHints, WmSizeHintsSpecification};
 use x11rb::protocol::xproto::{
     self, AtomEnum, ChangeWindowAttributesAux, ClientMessageEvent, ConfigureWindowAux,
     ConnectionExt as _, CreateGCAux, CreateWindowAux, EventMask, Gravity, ImageFormat, ImageOrder,
@@ -527,6 +527,11 @@ impl X11 {
             const UNBOUNDED: i32 = 1 << 24;
             let axis = |v: i32| if v > 0 { phys(v) } else { UNBOUNDED };
             hints.max_size = limits.max.map(|(w, h)| (axis(w), axis(h)));
+            // 比例提示：最小 = 最大 = 目标比例即锁定。WM 在交互缩放时据此修正尺寸。
+            if let Some((n, d)) = cfg.aspect_ratio {
+                let ratio = AspectRatio::new(n as i32, d as i32);
+                hints.aspect = Some((ratio, ratio));
+            }
         }
         let _ = hints.set_normal_hints(&*self.conn, id);
         if cfg.frameless {

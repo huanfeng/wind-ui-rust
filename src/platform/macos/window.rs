@@ -2527,6 +2527,15 @@ fn create_window(
             height: cfg.min_height.max(0) as f64,
         });
     }
+    // 锁定内容区宽高比：AppKit 在交互缩放时自动按比例修正；只对可缩放窗口有意义。
+    if cfg.resizable {
+        if let Some((w, h)) = cfg.aspect_ratio {
+            window.setContentAspectRatio(NSSize {
+                width: w as f64,
+                height: h as f64,
+            });
+        }
+    }
     // 最大客户区尺寸，语义同上；AppKit 的「不限」是 `f64::MAX`（setContentMaxSize 的默认值），
     // 某轴为 0 时取它。与最小值矛盾时由 `size_limits` 抬到最小值。不可缩放窗口没有拖拽缩放，
     // 不设（其尺寸本就固定）。

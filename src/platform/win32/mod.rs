@@ -89,9 +89,9 @@ use windows::Win32::UI::WindowsAndMessaging::{
     WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCCREATE,
     WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCMBUTTONDOWN, WM_NCMOUSEMOVE, WM_NCRBUTTONDOWN,
     WM_NCRBUTTONUP, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON,
-    WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER,
-    WM_TOUCH, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW,
-    WS_POPUP, WS_THICKFRAME,
+    WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SIZING, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
+    WM_TIMER, WM_TOUCH, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_MAXIMIZEBOX, WS_MINIMIZEBOX,
+    WS_OVERLAPPEDWINDOW, WS_POPUP, WS_THICKFRAME,
 };
 // 窗口图标（`App::icon`）：HICON 由 tray 那份 RGBA 转换复用，销毁归 WindowState::drop。
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -1086,6 +1086,8 @@ struct WindowState {
     /// [`WindowConfig::size_limits`] 抬到最小值。同样在 WM_GETMINMAXINFO 里换算物理像素。
     max_w: i32,
     max_h: i32,
+    /// 拖拽缩放时锁定的客户区宽高比（`WM_SIZING` 里修正窗口矩形）。`None` = 不锁。
+    aspect: Option<(u32, u32)>,
     /// 是否处于交互式拖拽移动/缩放的模态循环内（WM_ENTERSIZEMOVE..WM_EXITSIZEMOVE）。
     /// 据此在 WM_SIZE 里分流：拖拽中走异步重绘（免 vsync 节流拖累手感），
     /// 非拖拽的最大化/还原走同步重绘（避免 DWM 动画采样到旧尺寸缓冲被拉伸变形）。
@@ -1233,6 +1235,7 @@ impl WindowState {
             min_h: 0,
             max_w: 0,
             max_h: 0,
+            aspect: None,
             in_size_move: false,
             icons: [None, None],
             icon_src: None,
@@ -1386,6 +1389,8 @@ unsafe fn create_window(
     state.min_w = cfg.min_width;
     state.min_h = cfg.min_height;
     (state.max_w, state.max_h) = cfg.size_limits().max.unwrap_or((0, 0));
+    // 不可缩放的窗口没有拖拽缩放，比例无从谈起。
+    state.aspect = cfg.aspect_ratio.filter(|_| cfg.resizable);
     let state_ptr = Box::into_raw(state);
 
     let title: Vec<u16> = cfg.title.encode_utf16().chain(std::iter::once(0)).collect();
@@ -2102,6 +2107,32 @@ unsafe extern "system" fn wnd_proc(
             // 帧路径也消费意图，理由与顺序见 `apply_frame_effects`。
             apply_frame_effects(hwnd);
             LRESULT(0)
+        }
+        // 交互缩放中系统把「将要变成的窗口矩形」交给我们改：按固定宽高比修正后写回。
+        // 约束的是**客户区**比例，故以此刻的窗口 / 客户区之差为非客户区增量（无边框窗口为 0）。
+        // 返回 TRUE 表示已处理。最大化 / 还原不走这条消息，比例不管它们。
+        WM_SIZING => {
+            let aspect = state_from(hwnd).and_then(|s| s.aspect);
+            let rc = lparam.0 as *mut RECT;
+            if let (Some(aspect), false) = (aspect, rc.is_null()) {
+                let (mut wr, mut cr) = (RECT::default(), RECT::default());
+                if GetWindowRect(hwnd, &mut wr).is_ok() && GetClientRect(hwnd, &mut cr).is_ok() {
+                    let nc = (
+                        (wr.right - wr.left) - (cr.right - cr.left),
+                        (wr.bottom - wr.top) - (cr.bottom - cr.top),
+                    );
+                    let r = &mut *rc;
+                    let (l, t, rr, b) = super::constrain_aspect_rect(
+                        (r.left, r.top, r.right, r.bottom),
+                        wparam.0 as u32,
+                        aspect,
+                        nc,
+                    );
+                    (r.left, r.top, r.right, r.bottom) = (l, t, rr, b);
+                    return LRESULT(1);
+                }
+            }
+            DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         WM_GETMINMAXINFO => {
             // 限制窗口尺寸：把逻辑 dp 的下限 / 上限按当前 DPI 换算为物理像素，下限写

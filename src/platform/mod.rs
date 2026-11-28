@@ -791,6 +791,8 @@ pub struct WindowConfig {
     /// 某轴的最大值小于最小值时以最小值为准（见 [`WindowConfig::size_limits`]）。
     pub max_width: i32,
     pub max_height: i32,
+    /// 拖拽缩放时锁定的客户区宽高比 `(宽, 高)`，`None` = 不锁。分子分母都须 > 0。
+    pub aspect_ratio: Option<(u32, u32)>,
     /// 单例键（见 `crate::event::WindowRequest::single`）。`None` = 不去重。
     ///
     /// 只对 `ctx.open_window` 开出的子窗有意义：主窗本就唯一，`App` 不提供这个设置。
@@ -890,6 +892,59 @@ pub enum WindowCorner {
     Square,
 }
 
+/// 交互缩放时按固定宽高比修正窗口矩形（Win32 `WM_SIZING` 用；纯函数，便于在任意平台单测）。
+///
+/// - `rect`：系统给出的**窗口**矩形 `(left, top, right, bottom)`，`edge`：被拖的边 / 角
+///   （`WMSZ_*`：1=左 2=右 3=上 4=左上 5=右上 6=下 7=左下 8=右下）。
+/// - `aspect`：**客户区**宽高比 `(宽, 高)`；`nc`：非客户区的 `(宽, 高)` 增量（窗口 − 客户区，
+///   无边框窗口为 0）。比例约束的是客户区，所以先扣掉非客户区再算。
+///
+/// 拖左右边：宽是主动方，改高（上沿不动）；拖上下边：高是主动方，改宽（左沿不动）；拖角：
+/// 以相对比例「更偏离」的那一轴为准——窗口比目标宽就保宽改高，反之保高改宽，被拖的那个角
+/// 跟着动、对角固定。客户区被扣到不足 1 时原样返回，免得除零或造出负尺寸。
+#[cfg(any(windows, test))]
+pub(crate) fn constrain_aspect_rect(
+    rect: (i32, i32, i32, i32),
+    edge: u32,
+    aspect: (u32, u32),
+    nc: (i32, i32),
+) -> (i32, i32, i32, i32) {
+    let (mut l, mut t, mut r, mut b) = rect;
+    let (an, ad) = (aspect.0 as i64, aspect.1 as i64);
+    let (cw, ch) = ((r - l - nc.0) as i64, (b - t - nc.1) as i64);
+    if an <= 0 || ad <= 0 || cw < 1 || ch < 1 {
+        return rect;
+    }
+    // 目标客户区：保宽求高 / 保高求宽。
+    let h_for_w = |w: i64| ((w * ad + an / 2) / an) as i32 + nc.1;
+    let w_for_h = |h: i64| ((h * an + ad / 2) / ad) as i32 + nc.0;
+    // true = 以宽为准（改高），false = 以高为准（改宽）。
+    let width_drives = match edge {
+        1 | 2 => true,
+        3 | 6 => false,
+        // 角：窗口比目标更宽（cw/ch > an/ad）⇒ 高偏小 ⇒ 保宽改高。
+        _ => cw * ad >= ch * an,
+    };
+    if width_drives {
+        let nh = h_for_w(cw);
+        // 拖到上沿的角：下沿固定、改上沿；其余改下沿。
+        if matches!(edge, 4 | 5) {
+            t = b - nh;
+        } else {
+            b = t + nh;
+        }
+    } else {
+        let nw = w_for_h(ch);
+        // 拖到左沿的角：右沿固定、改左沿；其余改右沿。
+        if matches!(edge, 4 | 7) {
+            l = r - nw;
+        } else {
+            r = l + nw;
+        }
+    }
+    (l, t, r, b)
+}
+
 /// [`WindowConfig::size_limits`] 的结果：窗口客户区的最小 / 最大尺寸（逻辑 dp），`None` = 不约束。
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 pub(crate) struct SizeLimits {
@@ -957,6 +1012,7 @@ impl Default for WindowConfig {
             min_height: 0,
             max_width: 0,
             max_height: 0,
+            aspect_ratio: None,
             single: None,
             owned: false,
             modal: false,
@@ -2078,5 +2134,104 @@ mod size_limits_tests {
         let mut c = cfg((100, 100), (900, 900));
         c.resizable = false;
         assert_eq!(c.size_limits(), limits(Some((400, 300)), Some((400, 300))));
+    }
+}
+
+#[cfg(test)]
+mod aspect_rect_tests {
+    use super::constrain_aspect_rect as fix;
+
+    const WMSZ_LEFT: u32 = 1;
+    const WMSZ_RIGHT: u32 = 2;
+    const WMSZ_TOP: u32 = 3;
+    const WMSZ_TOPLEFT: u32 = 4;
+    const WMSZ_TOPRIGHT: u32 = 5;
+    const WMSZ_BOTTOM: u32 = 6;
+    const WMSZ_BOTTOMLEFT: u32 = 7;
+    const WMSZ_BOTTOMRIGHT: u32 = 8;
+
+    /// 窗口矩形 → 客户区宽高（无非客户区）。
+    fn size(r: (i32, i32, i32, i32)) -> (i32, i32) {
+        (r.2 - r.0, r.3 - r.1)
+    }
+
+    #[test]
+    fn dragging_a_side_edge_keeps_width_and_fixes_height() {
+        // 16:9，拖右边把宽拉到 800 ⇒ 高 450，上沿不动。
+        let out = fix((100, 50, 900, 300), WMSZ_RIGHT, (16, 9), (0, 0));
+        assert_eq!(out, (100, 50, 900, 500));
+        // 拖左边：右沿与上沿都不动。
+        let out = fix((100, 50, 900, 300), WMSZ_LEFT, (16, 9), (0, 0));
+        assert_eq!(out, (100, 50, 900, 500));
+    }
+
+    #[test]
+    fn dragging_top_or_bottom_keeps_height_and_fixes_width() {
+        // 高 450 ⇒ 宽 800，左沿不动。
+        let out = fix((100, 50, 300, 500), WMSZ_BOTTOM, (16, 9), (0, 0));
+        assert_eq!(out, (100, 50, 900, 500));
+        let out = fix((100, 50, 300, 500), WMSZ_TOP, (16, 9), (0, 0));
+        assert_eq!(out, (100, 50, 900, 500));
+    }
+
+    /// 角：窗口比目标宽 ⇒ 保宽改高；比目标窄 ⇒ 保高改宽。被拖的角动、对角固定。
+    #[test]
+    fn corner_drag_follows_the_more_deviating_axis() {
+        // 800x300 比 16:9 宽（800/300=2.67>1.78）⇒ 保宽 800，高 450；右下角：左上固定。
+        assert_eq!(
+            fix((0, 0, 800, 300), WMSZ_BOTTOMRIGHT, (16, 9), (0, 0)),
+            (0, 0, 800, 450)
+        );
+        // 400x450 比 16:9 窄 ⇒ 保高 450，宽 800。
+        assert_eq!(
+            fix((0, 0, 400, 450), WMSZ_BOTTOMRIGHT, (16, 9), (0, 0)),
+            (0, 0, 800, 450)
+        );
+        // 左上角：右下固定，改上 / 左沿。
+        assert_eq!(
+            fix((100, 100, 900, 400), WMSZ_TOPLEFT, (16, 9), (0, 0)),
+            (100, -50, 900, 400)
+        );
+        assert_eq!(
+            fix((500, 100, 900, 550), WMSZ_TOPLEFT, (16, 9), (0, 0)),
+            (100, 100, 900, 550)
+        );
+        // 右上角：保左下，改上沿 / 右沿。
+        assert_eq!(
+            fix((0, 100, 800, 400), WMSZ_TOPRIGHT, (16, 9), (0, 0)),
+            (0, -50, 800, 400)
+        );
+        // 左下角：保右上，改下沿 / 左沿。
+        assert_eq!(
+            fix((500, 0, 900, 450), WMSZ_BOTTOMLEFT, (16, 9), (0, 0)),
+            (100, 0, 900, 450)
+        );
+    }
+
+    /// 比例约束的是**客户区**：先扣掉非客户区（标题栏 / 边框）再算，结果再加回去。
+    #[test]
+    fn aspect_applies_to_the_client_area_not_the_frame() {
+        // 非客户区 16x39：窗口 816x? ⇒ 客户宽 800 ⇒ 客户高 450 ⇒ 窗口高 489。
+        let out = fix((0, 0, 816, 300), WMSZ_RIGHT, (16, 9), (16, 39));
+        assert_eq!(size(out), (816, 489));
+        assert_eq!((out.2 - out.0 - 16) * 9, (out.3 - out.1 - 39) * 16);
+    }
+
+    #[test]
+    fn already_on_ratio_is_unchanged() {
+        let r = (10, 20, 810, 470);
+        for e in 1..=8 {
+            assert_eq!(fix(r, e, (16, 9), (0, 0)), r, "边 {e}");
+        }
+    }
+
+    /// 退化输入原样返回：不除零、不造负尺寸。
+    #[test]
+    fn degenerate_input_is_returned_untouched() {
+        let r = (0, 0, 10, 10);
+        assert_eq!(fix(r, WMSZ_RIGHT, (0, 9), (0, 0)), r);
+        assert_eq!(fix(r, WMSZ_RIGHT, (16, 0), (0, 0)), r);
+        // 客户区被非客户区吃光。
+        assert_eq!(fix(r, WMSZ_RIGHT, (16, 9), (10, 0)), r);
     }
 }

@@ -160,6 +160,7 @@ impl Window {
                 min_height: 0,
                 max_width: 0,
                 max_height: 0,
+                aspect_ratio: None,
                 bg: None,
                 // 占位。取不走：`content` 是唯一产出 `WindowRequest` 的方法，
                 // 没调它就拿不到能交给 `open_window` 的值——类型上已经封死。
@@ -464,6 +465,12 @@ impl Window {
         self
     }
 
+    /// 拖拽缩放时锁定客户区宽高比，语义同 [`App::aspect_ratio`]。
+    pub fn aspect_ratio(mut self, w: u32, h: u32) -> Self {
+        self.req.aspect_ratio = (w > 0 && h > 0).then_some((w, h));
+        self
+    }
+
     /// 固定窗口背景色。不设则随主题 `palette.bg`（换暗色主题时子窗底色同步转暗）。
     pub fn bg(mut self, c: Color) -> Self {
         self.req.bg = Some(c);
@@ -701,6 +708,7 @@ fn build_new_window(
         min_height: req.min_height,
         max_width: req.max_width,
         max_height: req.max_height,
+        aspect_ratio: req.aspect_ratio,
         single: req.single,
         owned: req.owned || req.modal,
         modal: req.modal,
@@ -1253,6 +1261,7 @@ impl App {
                 min_height: 0,
                 max_width: 0,
                 max_height: 0,
+                aspect_ratio: None,
                 // 默认不登记单例键：单窗应用没有"第二个自己"可谈。多窗应用要让子窗
                 // 能把主窗拉回前台时用 [`App::single_window`]。
                 single: None,
@@ -1398,6 +1407,20 @@ impl App {
     pub fn max_size(mut self, w: i32, h: i32) -> Self {
         self.cfg.max_width = w;
         self.cfg.max_height = h;
+        self
+    }
+
+    /// 拖拽缩放时锁定**客户区**宽高比 `w:h`（如 `aspect_ratio(16, 9)`），分子分母任一为 0 即不锁。
+    ///
+    /// 只约束用户拖边 / 角的交互缩放；最大化、全屏、`App::new` 给的初始尺寸不受影响（初始尺寸
+    /// 请自己按比例给）。适合有固有内容比例的应用：视频播放器、图片 / 地图查看器、画中画。
+    /// 不可缩放（`resizable(false)`）的窗口忽略它。
+    ///
+    /// 平台：Windows 拦 `WM_SIZING`、X11 写 `WM_NORMAL_HINTS` 的比例提示（实际执行看窗口管理器，
+    /// 主流 WM 都认）、macOS 用 `setContentAspectRatio:`；**Wayland 协议没有比例约束，该后端
+    /// 忽略本项**。与 `min_size` / `max_size` 同时给时，比例修正之后各平台仍会按上下限钳制。
+    pub fn aspect_ratio(mut self, w: u32, h: u32) -> Self {
+        self.cfg.aspect_ratio = (w > 0 && h > 0).then_some((w, h));
         self
     }
 
@@ -7064,6 +7087,7 @@ mod tests {
                     .resizable(false)
                     .min_size(320, 240)
                     .max_size(640, 0)
+                    .aspect_ratio(16, 9)
                     .content(|| Element::col().fill()),
             );
             ctx.open_window(Window::new("关于", 360, 200).content(|| Element::col().fill()));
@@ -7082,6 +7106,7 @@ mod tests {
         assert!(!cfg_a.resizable);
         assert_eq!((cfg_a.min_width, cfg_a.min_height), (320, 240));
         assert_eq!((cfg_a.max_width, cfg_a.max_height), (640, 0));
+        assert_eq!(cfg_a.aspect_ratio, Some((16, 9)));
         // 应用级设施不得随子窗复制：托盘会变成两个图标、热键会重复注册。
         assert!(cfg_a.tray.is_none(), "子窗不得带托盘");
         assert!(cfg_a.hotkeys.is_empty(), "子窗不得带全局热键");
@@ -8580,6 +8605,22 @@ mod tests {
             &mut PixmapTarget { pixmap: &mut pm },
             Size::new(w as i32, h as i32),
         );
+    }
+
+    /// `aspect_ratio` 只认正数对：任一为 0 视为不锁，而不是锁成 0 比例（那会让平台除零）。
+    #[test]
+    fn aspect_ratio_rejects_zero_components() {
+        assert_eq!(App::new("t", 100, 100).cfg.aspect_ratio, None, "默认不锁");
+        assert_eq!(
+            App::new("t", 100, 100).aspect_ratio(4, 3).cfg.aspect_ratio,
+            Some((4, 3))
+        );
+        for (w, h) in [(0, 9), (16, 0), (0, 0)] {
+            let app = App::new("t", 100, 100)
+                .aspect_ratio(4, 3)
+                .aspect_ratio(w, h);
+            assert_eq!(app.cfg.aspect_ratio, None, "({w},{h}) 应取消锁定");
+        }
     }
 
     /// `on_resize`：首帧报一次，之后只在逻辑尺寸真的变了才报；同尺寸重绘不重复。
