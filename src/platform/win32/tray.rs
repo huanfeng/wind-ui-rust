@@ -155,7 +155,14 @@ pub(crate) fn install(hwnd: HWND, tray: Tray) -> Option<TrayState> {
         None => (default_icon(), false),
     };
     let uid = 1u32;
-    let nid = add_nid(hwnd, uid, hicon, &tray.tooltip);
+    let mut nid = add_nid(hwnd, uid, hicon, &tray.tooltip);
+    // 显隐状态随首次登记一并带上（与 readd 同一份构造）：隐藏态从 NIM_ADD 起就不在
+    // 通知区，不留「先 ADD 出来、再补发隐藏」的闪现窗口。
+    if tray.initially_hidden {
+        nid.uFlags |= NIF_STATE;
+        nid.dwStateMask = NIS_HIDDEN;
+        nid.dwState = NIS_HIDDEN;
+    }
     let ok = unsafe { Shell_NotifyIconW(NIM_ADD, &nid) }.as_bool();
     if !ok {
         if owns_icon {
@@ -172,7 +179,7 @@ pub(crate) fn install(hwnd: HWND, tray: Tray) -> Option<TrayState> {
         owns_icon,
         tooltip: tray.tooltip.clone(),
         notify_tag: None,
-        visible: true,
+        visible: !tray.initially_hidden,
         tray,
     })
 }
