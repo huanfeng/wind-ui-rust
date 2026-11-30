@@ -11,6 +11,7 @@
 
 ### 新增
 
+- **`Tray::initially_hidden(bool)` 托盘登记即隐藏**：Windows 的 `NIM_ADD` 直接带 `NIS_HIDDEN`，启动瞬间不会在通知区露出，也不再依赖首帧补发 `set_visible(false)`（Shell 未就绪时补发可能被拒）；shell 重启按当前显隐恢复。默认 `false`；macOS / Linux 暂忽略。(#36)
 - **`App::aspect_ratio(w, h)` / `Window::aspect_ratio` 拖拽缩放时锁定客户区宽高比**：Windows 拦 `WM_SIZING`、X11 写比例提示、macOS 用 `setContentAspectRatio:`；Wayland 协议不支持，该后端忽略。只约束交互缩放，不影响最大化 / 全屏 / 初始尺寸；`resizable(false)` 的窗口忽略。比例修正算法是纯函数，单测覆盖四边四角与非客户区。
 - **`App::on_resize(|ctx, size| ..)` / `Window::on_resize` 窗口逻辑尺寸变化回调**：首帧报初始尺寸，之后只在尺寸真的变了才报，在布局与绘制之前跑，回调里写的信号本帧生效。此前应用只能在 `paint` 里每帧比对 `bounds` 或挂 `on_interval` 轮询。
 - **`App::max_size(w, h)` / `Window::max_size(w, h)` 窗口最大客户区尺寸**：与 `min_size` 对称，约束拖拽缩放与最大化；某轴给 `0` 表示该轴不限，上限小于下限时以下限为准。此前只有 Linux 后端内部在不可缩放窗口上用到。`--size` 截图覆盖会一并放开上限。

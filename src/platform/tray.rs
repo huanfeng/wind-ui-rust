@@ -491,6 +491,9 @@ impl TrayMenuItem {
 pub struct Tray {
     pub(crate) tooltip: String,
     pub(crate) icon: Option<(u32, u32, Vec<u8>)>,
+    /// 首次登记就以隐藏态安装，不经过「先露出再补刀」的闪现窗口。
+    /// 运行期显隐用 [`TrayHandle::set_visible`]。默认 `false` 保持既有调用方行为。
+    pub(crate) initially_hidden: bool,
     pub(crate) on_left_click: Option<TrayFn>,
     pub(crate) on_double_click: Option<TrayFn>,
     pub(crate) items: Vec<TrayMenuItem>,
@@ -514,6 +517,15 @@ impl Tray {
     /// 自定义图标：原始非预乘 RGBA8（`rgba.len()==w*h*4`）。未设则用系统默认应用图标。
     pub fn icon_rgba(mut self, w: u32, h: u32, rgba: &[u8]) -> Self {
         self.icon = Some((w, h, rgba.to_vec()));
+        self
+    }
+    /// 登记时即以隐藏态安装图标：Windows 的 `NIM_ADD` 直接带 `NIS_HIDDEN`，启动瞬间
+    /// 不会在通知区露出，也没有「先 ADD 再补发隐藏」的竞态。初始隐藏态会被记住，
+    /// shell 重启按**当前**显隐恢复。运行期要显示时调 [`TrayHandle::set_visible`]（传 `true`）。
+    ///
+    /// macOS / Linux 目前忽略此配置。默认 `false`（登记即显示），不影响既有调用方。
+    pub fn initially_hidden(mut self, hidden: bool) -> Self {
+        self.initially_hidden = hidden;
         self
     }
     /// 左键单击回调（常见用于显隐窗口）。
@@ -750,6 +762,19 @@ mod tests {
                 TrayOp::SetTooltip("后台中".into()),
                 TrayOp::SetVisible(true),
             ]
+        );
+    }
+
+    /// `initially_hidden` 默认 false（既有调用方启动即显示）；置位后平台层要能读到。
+    #[test]
+    fn initially_hidden_defaults_to_false_and_is_recorded() {
+        assert!(!Tray::new().initially_hidden);
+        assert!(Tray::new().initially_hidden(true).initially_hidden);
+        assert!(
+            !Tray::new()
+                .initially_hidden(true)
+                .initially_hidden(false)
+                .initially_hidden
         );
     }
 

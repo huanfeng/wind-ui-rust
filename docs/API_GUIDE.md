@@ -986,6 +986,11 @@ App::new("…", w, h).tray(
   工具。排队与丢弃规则同上。Windows（`NIS_HIDDEN`）与 macOS（`NSStatusItem.isVisible`）已实现；
   Linux（SNI）无标准 hidden 语义，目前为 no-op。Windows 上 shell 重启后按**当前**显隐恢复，
   隐藏态不会闪出图标。
+- **启动即隐藏**：`Tray::new().initially_hidden(true)` 让 `NIM_ADD` 直接带 `NIS_HIDDEN`，图标
+  从登记那一刻起就不在通知区——适合「前台不露托盘、进入后台才显示」的应用。不必自己延迟到首帧
+  再补发 `set_visible(false)`：那段窗口里图标可能已经露出，Shell 也可能拒绝补发。运行期仍用
+  `tray.set_visible(true/false)` 切换，shell 重启按**当前**显隐恢复。默认 `false`（启动即显示），
+  不影响既有调用方；macOS / Linux 目前忽略此配置。
 - **从外部请求退出**：`tray.quit()`。零窗口常驻模式下退出原本只能经托盘回调里的
   `TrayCtx::quit()`；守护进程收到外部关闭请求（IPC 关闭命令、SIGTERM 转发）时用它让
   `run_resident()` 正常返回 `true`，Drop 清理照常执行、托盘图标被移除（Windows 不留幽灵图标）。
