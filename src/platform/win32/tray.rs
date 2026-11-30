@@ -159,7 +159,8 @@ pub(crate) fn install(hwnd: HWND, tray: Tray) -> Option<TrayState> {
     // 显隐状态随首次登记一并带上（与 readd 同一份构造）：隐藏态从 NIM_ADD 起就不在
     // 通知区，不留「先 ADD 出来、再补发隐藏」的闪现窗口。
     if tray.initially_hidden {
-        nid.uFlags |= NIF_STATE;
+        // 32 位下 NOTIFYICONDATAW 是 packed：先拷出字段再写回，不对字段取引用。
+        nid.uFlags = { nid.uFlags } | NIF_STATE;
         nid.dwStateMask = NIS_HIDDEN;
         nid.dwState = NIS_HIDDEN;
     }
@@ -352,7 +353,8 @@ pub(crate) fn readd(hwnd: HWND, uid: u32, hicon: HICON, tip: &str, visible: bool
         let mut nid = add_nid(hwnd, uid, hicon, tip);
         // 显隐状态随登记一并带上：隐藏态的图标从一开始就不可见，没有「先 ADD 出来再
         // 补发隐藏」的闪现窗口。
-        nid.uFlags |= NIF_STATE;
+        // 32 位下 NOTIFYICONDATAW 是 packed：先拷出字段再写回，不对字段取引用。
+        nid.uFlags = { nid.uFlags } | NIF_STATE;
         nid.dwStateMask = NIS_HIDDEN;
         nid.dwState = if visible {
             NOTIFY_ICON_STATE(0)

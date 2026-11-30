@@ -76,7 +76,9 @@ unsafe fn enter(hwnd: HWND) {
         return;
     }
     // 最大化 / 最小化位属于「当前状态」而非样式，由 placement 的 showCmd 负责还原。
-    let style = GetWindowLongPtrW(hwnd, GWL_STYLE) & !((WS_MAXIMIZE.0 | WS_MINIMIZE.0) as isize);
+    // `as isize`：32 位目标上 `GetWindowLongPtrW` 返回 i32，统一成 isize 存取。
+    let style =
+        GetWindowLongPtrW(hwnd, GWL_STYLE) as isize & !((WS_MAXIMIZE.0 | WS_MINIMIZE.0) as isize);
     let mut placement = WINDOWPLACEMENT {
         length: std::mem::size_of::<WINDOWPLACEMENT>() as u32,
         ..Default::default()
@@ -100,9 +102,10 @@ unsafe fn enter(hwnd: HWND) {
     }
     // 无边框窗口也保留着 `WS_OVERLAPPEDWINDOW` 位（非客户区靠 `WM_NCCALCSIZE` 消掉），
     // 同样走这条剥除。
-    let fullscreen_style = (GetWindowLongPtrW(hwnd, GWL_STYLE) & !(WS_OVERLAPPEDWINDOW.0 as isize))
+    let fullscreen_style = (GetWindowLongPtrW(hwnd, GWL_STYLE) as isize
+        & !(WS_OVERLAPPEDWINDOW.0 as isize))
         | WS_POPUP.0 as isize;
-    SetWindowLongPtrW(hwnd, GWL_STYLE, fullscreen_style);
+    SetWindowLongPtrW(hwnd, GWL_STYLE, fullscreen_style as _);
     let r = info.rcMonitor;
     let _ = SetWindowPos(
         hwnd,
@@ -119,7 +122,7 @@ unsafe fn exit(hwnd: HWND) {
     let Some(saved) = SAVED.with(|m| m.borrow_mut().remove(&key(hwnd))) else {
         return;
     };
-    SetWindowLongPtrW(hwnd, GWL_STYLE, saved.style);
+    SetWindowLongPtrW(hwnd, GWL_STYLE, saved.style as _);
     // 样式变了须通知系统重算非客户区；`SetWindowPlacement` 随后按保存的 showCmd
     // 还原（最大化过的重新最大化，否则回到还原矩形）。
     let _ = SetWindowPos(
