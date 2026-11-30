@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.39.0] - 2026-11-30
+
 ### 变更
 
 - **`text_input` 多行自动折行加中文禁则**：收尾标点不再落行首、起头标点不再落行尾，连续的 ASCII 字母数字串（含 `.` `-` `/` 等连接符）不再从中间劈开。空格断行仍优先；串比行宽还宽时按字符硬拆。默认行为变更，无开关。
@@ -3441,7 +3443,8 @@
 - **windows-rs 0.58 → 0.62 迁移**：`implement` 宏改由 `windows-core` 提供；可空句柄参数
   语义化为 `Option<T>`；`BOOL` 迁至 `windows::core`；COM 实现入参 `Option<&T>` → `Ref<'_, T>`。
 
-[Unreleased]: https://github.com/huanfeng/wind-ui-rust/compare/v0.38.0...HEAD
+[Unreleased]: https://github.com/huanfeng/wind-ui-rust/compare/v0.39.0...HEAD
+[0.39.0]: https://github.com/huanfeng/wind-ui-rust/compare/v0.38.0...v0.39.0
 [0.38.0]: https://github.com/huanfeng/wind-ui-rust/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/huanfeng/wind-ui-rust/compare/v0.36.0...v0.37.0
 [0.36.0]: https://github.com/huanfeng/wind-ui-rust/compare/v0.35.0...v0.36.0
