@@ -1009,6 +1009,7 @@ impl Canvas for SkiaCanvas<'_> {
     /// 子缓冲只开 `bounds ∩ 当前目标 ∩ 当前裁剪` 那么大（按网格外扩）：一个菜单淡入
     /// 不必每帧分配、清零、合成一整窗的缓冲（1920×1080@150% 是 18MB）。
     fn push_layer_in(&mut self, opacity: f32, bounds: Rect) {
+        let _g = super::prof::scope(super::prof::LAYER);
         // 先与裁剪求交再按网格外扩：原点必须落在网格上（否则分数缩放下合成回去要重采样），
         // 外扩出裁剪的那一圈由下面在层内重建的裁剪兜住。
         let clip = self.clips.last().map(|c| (c.rect, c.rounds.clone()));
@@ -1068,6 +1069,7 @@ impl Canvas for SkiaCanvas<'_> {
     }
 
     fn push_layer_scaled(&mut self, opacity: f32, bounds: Rect, scale: f32, pivot: (f32, f32)) {
+        let _g = super::prof::scope(super::prof::LAYER);
         self.push_layer_in(opacity, bounds);
         if let Some(l) = self.layers.last_mut() {
             l.zoom = if scale.is_finite() && scale > 0.0 {
@@ -1080,6 +1082,7 @@ impl Canvas for SkiaCanvas<'_> {
     }
 
     fn pop_layer(&mut self) {
+        let _g = super::prof::scope(super::prof::LAYER);
         if let Some(layer) = self.layers.pop() {
             debug_assert_eq!(
                 self.saves.len(),

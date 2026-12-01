@@ -1533,6 +1533,12 @@ unsafe fn create_window(
             "Renderer::Gpu 要求 GPU 渲染，但当前是 RDP 远程会话——flip-model swapchain \
              在远程桌面不可用。需要自动回退请改用 Renderer::Auto"
         );
+        if crate::render::prof::enabled() {
+            crate::render::prof::log(&format!(
+                "[windui] 后端选择: cfg={renderer:?} env_force={env_force} remote={is_remote} want_d2d={}",
+                want && !is_remote
+            ));
+        }
         if want && !is_remote {
             let mut rc = RECT::default();
             let _ = GetClientRect(hwnd, &mut rc);
@@ -1550,7 +1556,7 @@ unsafe fn create_window(
                         "Renderer::Gpu 要求 GPU 渲染，但 D2D 设备创建失败。\
                          需要自动回退请改用 Renderer::Auto"
                     );
-                    eprintln!("[windui] D2D 设备创建失败，回退软渲染（Skia）");
+                    crate::render::prof::log("[windui] D2D 设备创建失败，回退软渲染（Skia）");
                 }
             }
         }

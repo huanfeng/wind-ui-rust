@@ -3867,14 +3867,32 @@ fn paint_fps(canvas: &mut dyn crate::render::Canvas, frame_t0: std::time::Instan
     );
 }
 
-/// 渲染画像（WINDUI_PROF=1）：打印本帧走的路径与耗时。
-fn prof_frame(kind: &str, frame_t0: std::time::Instant) {
+/// 渲染画像（`WINDUI_PROF=1` 或 `WINDUI_PROF_FILE=<路径>`）：打印本帧走的路径与耗时。
+///
+/// `gap` 是与**上一帧开始**的间隔：`ms` 只是本帧渲染耗时，真实帧率要看 `gap`
+/// （渲染快但间隔长 = 事件稀疏；两者都大 = 渲染跟不上）。`renderer`/`size` 用来在
+/// 日志里分清后端（D2D 恒整窗）与物理分辨率。
+fn prof_frame(
+    kind: &str,
+    frame_t0: std::time::Instant,
+    renderer: crate::platform::ActiveRenderer,
+    size: Size,
+    why: &str,
+) {
+    use std::cell::Cell;
+    thread_local! { static LAST: Cell<Option<std::time::Instant>> = const { Cell::new(None) }; }
     if crate::render::prof::enabled() {
-        eprintln!(
-            "[prof] {kind} {:.2}ms  {}",
+        let gap = LAST
+            .with(|l| l.replace(Some(frame_t0)))
+            .map(|p| frame_t0.duration_since(p).as_secs_f64() * 1000.0);
+        let gap = gap.map_or_else(|| "-".to_string(), |g| format!("{g:.1}"));
+        crate::render::prof::log(&format!(
+            "[prof] {kind} {:.2}ms gap={gap}ms {renderer:?} {}x{} {why}  {}",
             frame_t0.elapsed().as_secs_f64() * 1000.0,
+            size.w,
+            size.h,
             crate::render::prof::take_summary()
-        );
+        ));
     }
 }
 
@@ -3902,7 +3920,10 @@ impl AppHandler for UiHost {
         self.logical_size = logical;
         self.report_resize(logical);
 
-        let laid_out = self.relayout_if_needed(logical);
+        let laid_out = {
+            let _g = crate::render::prof::scope(crate::render::prof::LAYOUT);
+            self.relayout_if_needed(logical)
+        };
         // 本帧重排过就刷新焦点——**不能只在全窗帧做**。结构变了而布局签名恰好没变
         // （就地编辑框收起又弹出、同尺寸的控件互换）会走局部重绘路径，那条路上若不刷，
         // `honor_autofocus` 就没有兑现的机会：新出现的输入框永远拿不到焦点，
@@ -3930,7 +3951,14 @@ impl AppHandler for UiHost {
                 self.render_partial_gpu(target, size, s, damage);
             }
             self.finish_frame_damage();
-            prof_frame("partial", frame_t0);
+            if crate::render::prof::enabled() {
+                let why = format!(
+                    "in={} {}",
+                    std::mem::take(&mut self.damage.last_why_input),
+                    self.damage.last_why
+                );
+                prof_frame("partial", frame_t0, self.tree.active_renderer, size, &why);
+            }
             return;
         }
 
@@ -3948,7 +3976,10 @@ impl AppHandler for UiHost {
             ));
         }
         self.last_present = None;
-        self.prepare_full_frame(logical, laid_out, now_ms);
+        {
+            let _g = crate::render::prof::scope(crate::render::prof::PREP);
+            self.prepare_full_frame(logical, laid_out, now_ms);
+        }
         let outline = self.window_outline_color();
         // canvas 借的是 self.engine，与下面各浮层状态是不相交字段，借用安全。
         let mut canvas = target.make_canvas(&mut self.engine, s);
@@ -3977,10 +4008,20 @@ impl AppHandler for UiHost {
         // 物理 2880×1676 下稳态 1.2ms，Windows 上被平台侧新增的拷贝抵消，净收益在 macOS）。
         // GPU 后端同理，它的上一帧在常驻色纹理上。
         self.finish_frame_damage();
-        prof_frame("full", frame_t0);
+        if crate::render::prof::enabled() {
+            let why = format!(
+                "in={} {}",
+                std::mem::take(&mut self.damage.last_why_input),
+                self.damage.last_why
+            );
+            prof_frame("full", frame_t0, self.tree.active_renderer, size, &why);
+        }
     }
 
     fn on_pointer(&mut self, mut ev: crate::event::PointerEvent) -> bool {
+        if crate::render::prof::enabled() {
+            self.damage.last_why_input = format!("{:?}", ev.kind);
+        }
         self.enter();
         self.sync_clock();
         // 物理坐标 → 逻辑坐标（布局与命中均在逻辑空间）。

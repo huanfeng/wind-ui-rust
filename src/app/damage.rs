@@ -38,6 +38,10 @@ pub(super) struct DamageState {
     /// 测试钩子：上一帧是否走了整窗路径（验证交互是否成功局部重绘）。
     #[cfg(test)]
     pub(super) last_frame_full: bool,
+    /// 上一帧判整窗的原因与脏区面积占比（仅 `WINDUI_PROF` 画像用，见 `prof_frame`）。
+    pub(super) last_why: String,
+    /// 自上一帧以来最后一个指针事件的种类（画像用）。
+    pub(super) last_why_input: String,
 }
 
 impl Default for DamageState {
@@ -53,6 +57,8 @@ impl Default for DamageState {
             needs_full: true,
             #[cfg(test)]
             last_frame_full: false,
+            last_why: String::new(),
+            last_why_input: String::new(),
         }
     }
 }
@@ -130,6 +136,24 @@ impl UiHost {
         let partial_ok = target.supports_partial() && size_ok;
         let do_full =
             self.damage.needs_full || !partial_ok || overlay || !scale_ok || !damage_small;
+        if crate::render::prof::enabled() {
+            let mut why = String::new();
+            for (hit, name) in [
+                (self.damage.needs_full, "needs_full"),
+                (!partial_ok, "no_partial"),
+                (overlay, "overlay"),
+                (!scale_ok, "scale"),
+                (!damage_small, "damage_big"),
+            ] {
+                if hit {
+                    why.push_str(name);
+                    why.push(' ');
+                }
+            }
+            let win = (self.logical_size.w as i64 * self.logical_size.h as i64).max(1);
+            let pct = damage.map_or(-1, |d| (d.w as i64 * d.h as i64 * 100 / win) as i32);
+            self.damage.last_why = format!("why=[{}] dmg={pct}%", why.trim_end());
+        }
         self.damage.needs_full = false;
         #[cfg(test)]
         {
