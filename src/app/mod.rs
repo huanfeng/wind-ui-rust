@@ -58,6 +58,8 @@ mod layout_anim_tests;
 mod marks_tests;
 mod menu;
 #[cfg(test)]
+mod modal_perf_tests;
+#[cfg(test)]
 mod pin_crash_tests;
 #[cfg(test)]
 mod presence_tests;

@@ -1253,6 +1253,9 @@ pub struct Tree {
     /// 挂在树上而非线程全局：同线程跑多个窗口时，全局栈会让在 A 窗口按下的 ESC 关掉
     /// B 窗口的对话框。归属到树，每个宿主只看得见自己那棵树上的遮罩。
     modals: Vec<(NodeId, Signal<bool>)>,
+    /// 测试钩子：`topmost_modal` 全树扫描的次数（见 `modal_perf_tests`）。
+    #[cfg(test)]
+    pub(crate) modal_scans: std::cell::Cell<u32>,
     /// 本树上所有锚定浮层节点（见 [`Node::overlay`]），按插入先序登记。
     ///
     /// 需要这份登记而不是每次遍历全树找 `overlay` 节点：绘制、命中、轻量关闭三条
@@ -1297,6 +1300,8 @@ impl Tree {
             layout_size: Size::ZERO,
             layout_following: RefCell::new(Vec::new()),
             modals: Vec::new(),
+            #[cfg(test)]
+            modal_scans: std::cell::Cell::new(0),
             overlays: Vec::new(),
         }
     }
@@ -1869,15 +1874,18 @@ impl Tree {
         let mut list = std::mem::take(&mut self.overlays);
         list.retain(|&id| self.get(id).is_some());
         self.overlays = list.clone();
+        // 作用域整轮只取一次（见 `active_modal_scope`）；循环里只会写浮层自己的展开信号，
+        // 不会改变哪个对话框在最上。
+        let scope = self.active_modal_scope();
         for id in list {
             // 被模态层挡在外面的浮层直接收起，而不是隐着等对话框关掉再冒出来——
             // 那会让一个用户早已忘记的面板在关闭对话框后凭空重现。写入有 `get()`
             // 守卫，是一次性的，不会每帧弄脏。
-            if !self.overlay_in_modal_scope(id) {
+            if !self.in_modal_scope_of(scope, id) {
                 self.shut_overlay_now(id);
                 continue;
             }
-            if !self.overlay_showing(id) {
+            if !self.overlay_showing_in(scope, id) {
                 continue;
             }
             let Some(parent) = self.get(id).and_then(|n| n.parent) else {
@@ -2000,7 +2008,9 @@ impl Tree {
         }
     }
 
-    fn overlay_showing(&self, id: NodeId) -> bool {
+    /// 浮层是否真的在显示（逐级可见且在模态作用域内）；模态作用域由调用方给（见 [`Self::active_modal_scope`]）。
+    /// 逐浮层循环里必须用这个：每次自己取作用域就是浮层数 × 一次全树扫描。
+    fn overlay_showing_in(&self, scope: Option<NodeId>, id: NodeId) -> bool {
         let mut cur = Some(id);
         while let Some(c) = cur {
             match self.get(c) {
@@ -2008,10 +2018,32 @@ impl Tree {
                 _ => return false,
             }
         }
-        self.overlay_in_modal_scope(id)
+        self.in_modal_scope_of(scope, id)
     }
 
-    /// 浮层是否落在当前模态作用域内（无对话框打开时恒真）。
+    /// 当前生效的模态作用域：没有对话框打开时为 `None`（此时一切浮层都在作用域内）。
+    ///
+    /// 有对话框打开时是一次**全树前序遍历**（[`Self::topmost_modal`]）。窗口里常驻的
+    /// 浮层可以有几百个（设置页每个下拉、取色盘各一个），所以逐浮层循环**必须先取一次**
+    /// 再用 [`Self::in_modal_scope_of`] / [`Self::overlay_showing_in`] 判断：此前每个浮层
+    /// 各扫一遍，372 个浮层 × 1.9 万节点，打开任何对话框后每次布局约 13ms、每次命中测试
+    /// 与绘制同样付一遍——这就是「有模态对话框时变慢」。
+    ///
+    /// **先问 `modals` 再扫树**：绝大多数时候一个对话框都没开，那时只需扫一遍
+    /// 长度通常为 0 的信号表。
+    fn active_modal_scope(&self) -> Option<NodeId> {
+        if self.overlays.is_empty()
+            || !self
+                .modals
+                .iter()
+                .any(|(n, s)| self.get(*n).is_some() && s.is_alive() && s.get())
+        {
+            return None;
+        }
+        self.topmost_modal()
+    }
+
+    /// 浮层是否落在当前模态作用域内（无对话框打开时恒真；作用域取法见 [`Self::active_modal_scope`]）。
     ///
     /// 没有这道闸，浮层会**浮在对话框之上并抢走点击**：它无条件地画在整棵树之后、
     /// 命中先于整棵树，而遮罩只是树里的一个普通节点。焦点那一侧早就按模态作用域裁过了
@@ -2021,18 +2053,9 @@ impl Tree {
     /// 指针路径大多能自愈——点开对话框那一下会先被 `dismiss_overlays_outside` 收掉浮层；
     /// 但键盘快捷键、`on_submit`、定时器、跨线程消息弹出的对话框都走不到那一步。
     ///
-    /// **先问 `modals` 再扫树**：`topmost_modal` 是一次全树前序遍历，而本方法在每次
-    /// 鼠标移动的命中测试里都会被调用。绝大多数时候一个对话框都没开，那时只需扫一遍
-    /// 长度通常为 0 的信号表。
-    fn overlay_in_modal_scope(&self, id: NodeId) -> bool {
-        if !self
-            .modals
-            .iter()
-            .any(|(n, s)| self.get(*n).is_some() && s.is_alive() && s.get())
-        {
-            return true;
-        }
-        let Some(scope) = self.topmost_modal() else {
+    /// 本函数：`id` 是否在模态作用域 `scope` 之内（`None` = 无模态，恒真）。
+    fn in_modal_scope_of(&self, scope: Option<NodeId>, id: NodeId) -> bool {
+        let Some(scope) = scope else {
             return true;
         };
         let mut cur = Some(id);
@@ -2963,11 +2986,12 @@ impl Tree {
         //
         // 收起的浮层若带进出场过渡且离场未完，照画残影：位置沿用最后一次排布（离场期
         // 它已不再参与布局），`paint_node` 据逻辑可见把它往 0 推。
+        let scope = self.active_modal_scope();
         for &id in &self.overlays {
-            let showing = self.overlay_showing(id);
+            let showing = self.overlay_showing_in(scope, id);
             // 被模态层挡住而收起的不留残影：那是"对话框盖上来了"，残影会画在对话框之上。
             let exiting = !showing
-                && self.overlay_in_modal_scope(id)
+                && self.in_modal_scope_of(scope, id)
                 && self
                     .get(id)
                     .and_then(|n| n.presence.as_ref())
@@ -4413,11 +4437,18 @@ impl Tree {
     /// 同一趟遍历顺带落定**不在绘制路径上**的进出场过渡（见 [`PresenceFlags`]）。
     pub fn reset_hidden_interactions(&mut self) {
         if let Some(root) = self.root {
-            self.reset_hidden_rec(root, true, PresenceFlags::ROOT);
+            let scope = self.active_modal_scope();
+            self.reset_hidden_rec(root, true, PresenceFlags::ROOT, scope);
         }
     }
 
-    fn reset_hidden_rec(&mut self, id: NodeId, parent_interactive: bool, pf: PresenceFlags) {
+    fn reset_hidden_rec(
+        &mut self,
+        id: NodeId,
+        parent_interactive: bool,
+        pf: PresenceFlags,
+        scope: Option<NodeId>,
+    ) {
         let (interactive, children, transitioned, child_pf, offscreen) = match self.get(id) {
             Some(n) => {
                 let v = parent_interactive && n.effective_visible() && n.own_enabled();
@@ -4437,7 +4468,7 @@ impl Tree {
                         // 路径上（切走的标签页）或被模态挡住时，它画出来的只会是"离场残影"——
                         // 落定为隐藏。不能套下面的规则：普通隐藏的祖先把 `shown` 重置为真、
                         // 展开信号又还开着，会落定成"显示"，每次结构变化都整块闪一下。
-                        if !pf.painted || !self.overlay_in_modal_scope(id) {
+                        if !pf.painted || !self.in_modal_scope_of(scope, id) {
                             p.settle(false);
                         }
                     } else if !pf.painted {
@@ -4461,7 +4492,7 @@ impl Tree {
             }
         }
         for c in children {
-            self.reset_hidden_rec(c, interactive, child_pf);
+            self.reset_hidden_rec(c, interactive, child_pf, scope);
         }
     }
 
@@ -4665,8 +4696,9 @@ impl Tree {
     /// `Tree::paint` 的正序绘制互为镜像——最后画的那层最先命中，否则会出现
     /// 「画在上面却点不到」。
     fn hit_overlays(&self, p: Point, for_drag: bool) -> Option<NodeId> {
+        let scope = self.active_modal_scope();
         for &id in self.overlays.iter().rev() {
-            if !self.overlay_showing(id) {
+            if !self.overlay_showing_in(scope, id) {
                 continue;
             }
             // 用 continue 而不是 `?`：`overlay_origin` 在浮层没有父节点时返回 None，
@@ -4691,8 +4723,9 @@ impl Tree {
     pub(crate) fn dismiss_overlays_outside(&mut self, p: Point) -> (bool, bool) {
         let mut closed = false;
         let mut swallow = false;
+        let scope = self.active_modal_scope();
         for id in self.overlays.clone() {
-            if !self.overlay_showing(id) {
+            if !self.overlay_showing_in(scope, id) {
                 continue;
             }
             // 浮层的 bounds 存的是相对父节点的坐标，`abs_bounds` 沿父链累加出来的
@@ -4718,8 +4751,9 @@ impl Tree {
 
     /// 收起最顶层（最后登记）的可见浮层。返回是否确实收起了一个。ESC 用。
     pub(crate) fn close_topmost_overlay(&mut self) -> bool {
+        let scope = self.active_modal_scope();
         for id in self.overlays.clone().into_iter().rev() {
-            if !self.overlay_showing(id) {
+            if !self.overlay_showing_in(scope, id) {
                 continue;
             }
             if let Some(sig) = self.get(id).and_then(|n| n.overlay) {
@@ -4897,6 +4931,8 @@ impl Tree {
     ///
     /// 宿主另用它检测模态层进出，据以移交焦点（见 `UiHost::sync_modal_focus`）。
     pub(crate) fn topmost_modal(&self) -> Option<NodeId> {
+        #[cfg(test)]
+        self.modal_scans.set(self.modal_scans.get() + 1);
         let mut found = None;
         self.scan_modal(self.root?, &mut found);
         found
