@@ -5,6 +5,16 @@
 
 ## [Unreleased]
 
+## [0.39.1] - 2026-12-01
+
+### 修复
+
+- **打开模态对话框后整窗明显变慢**：常驻锚定浮层很多时（设置页每个下拉各一个，实测 372 个、树约 1.9 万节点），`overlay_in_modal_scope` 在每个浮层里各做一次全树 `topmost_modal` 扫描，布局、绘制、每次鼠标移动的命中测试都按「浮层数 × 全树」付费，打开任何对话框后每次布局多出约 13ms。改为每轮只取一次模态作用域；没开对话框时行为不变。回归测试按扫描次数与浮层数无关来判，不依赖计时。
+
+### 新增
+
+- **`WINDUI_PROF_FILE=<路径>`**：画像输出追加写入文件（设了即启用画像，不必再设 `WINDUI_PROF`），Windows 上同时发 `OutputDebugStringW`。GUI 子系统的 exe 没有控制台，`2>` 抓不到 stderr，此前在靶机上拿不到画像。每行新增与上一帧的间隔 `gap`、后端与物理尺寸，用来区分「渲染慢」与「事件稀疏」。
+
 ## [0.39.0] - 2026-11-30
 
 ### 变更
@@ -3443,7 +3453,8 @@
 - **windows-rs 0.58 → 0.62 迁移**：`implement` 宏改由 `windows-core` 提供；可空句柄参数
   语义化为 `Option<T>`；`BOOL` 迁至 `windows::core`；COM 实现入参 `Option<&T>` → `Ref<'_, T>`。
 
-[Unreleased]: https://github.com/huanfeng/wind-ui-rust/compare/v0.39.0...HEAD
+[Unreleased]: https://github.com/huanfeng/wind-ui-rust/compare/v0.39.1...HEAD
+[0.39.1]: https://github.com/huanfeng/wind-ui-rust/compare/v0.39.0...v0.39.1
 [0.39.0]: https://github.com/huanfeng/wind-ui-rust/compare/v0.38.0...v0.39.0
 [0.38.0]: https://github.com/huanfeng/wind-ui-rust/compare/v0.37.0...v0.38.0
 [0.37.0]: https://github.com/huanfeng/wind-ui-rust/compare/v0.36.0...v0.37.0
