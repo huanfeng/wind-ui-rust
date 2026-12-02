@@ -645,6 +645,7 @@ mod tests {
     /// `pop_menu` 里真的调 `resolve`）要真托盘才验得到，但那一半有编译器兜底：
     /// `label` 的类型已不是 `String`，忘了解析根本编不过。
     #[test]
+    #[cfg(feature = "i18n")]
     fn label_is_taken_when_the_menu_pops_not_when_it_is_built() {
         crate::i18n::install(
             crate::i18n::Locales::builder()

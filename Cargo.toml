@@ -15,7 +15,12 @@ exclude = [".github/", ".remember/", "/scripts", "/temp", "/artifacts"]
 
 [features]
 # SVG 支持默认开启；体积敏感可 `--no-default-features` 关掉以剔除 resvg/usvg 依赖树。
-default = ["svg", "d2d", "wayland"]
+default = ["svg", "d2d", "wayland", "i18n"]
+# 多语言（TOML 译文 / 复数 / 换语言）。关掉后 `t!`/`tr!` 仍可用，但只绑定框架自带的固定文案。
+i18n = []
+# 仅在关闭 `i18n` 时有意义：框架自带文案（右键菜单、窗口菜单）固定为英文而非简体中文。
+# `i18n` 开着时忽略它——那时语言由 `Locales` 决定。
+builtin-en = []
 svg = ["dep:resvg"]
 d2d = []
 # Linux 原生 Wayland 后端（默认开）。只对 Linux 有意义：依赖声明在 Linux 的 target 段里，
@@ -324,6 +329,11 @@ required-features = ["svg"]
 [[example]]
 name = "image"
 required-features = ["svg"]
+
+# 演示 `Locales` / 换语言，关掉 `i18n` 后这些 API 不存在。
+[[example]]
+name = "i18n"
+required-features = ["i18n"]
 
 # 仅作用于本 crate 的独立构建（examples）；作为依赖时 profile 由宿主决定。
 [profile.release]

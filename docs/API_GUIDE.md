@@ -3308,6 +3308,21 @@ let lang = app.locale_handle();                 // 克隆进回调，lang.set("e
 **不接也能用**：框架自带文案（右键菜单的剪切/复制/粘贴/全选、无边框窗口的系统菜单）内置
 中英两份，默认 `zh-CN`，与没有多语言时的行为逐字相同。
 
+**体积敏感的小工具可以整个关掉**：`default-features = false` 时不带 `i18n`（要别的默认 feature
+自己列回来，如 `features = ["svg", "d2d", "wayland"]`）。关掉后不再链入 TOML 解析、复数规则与
+目录，实测最小示例（Linux x86_64，release，`opt-level="z"` + LTO，剥符号）从 3,864,888 B 降到
+3,719,352 B，**省约 142 KiB（−3.8%）**。其中 `toml` 一支占大头，所以应用若自己调了
+`Theme::from_toml`，`toml` 仍会留在二进制里，省下的只剩 i18n 自身约 34 KiB。
+
+关闭后行为：
+
+- `Locales` / `Initial` / `LocaleHandle` / `App::locales` / `App::locale_handle` 不存在；
+- `t!` / `tr!` 仍可用，**key 本身就是文案模板**：`tr!("已选 {count} 个文件", count = 3)`；
+  支持 `{名字}`、`{0}` 位置占位、`{{` `}}` 转义，`Signal` 参数同样每次现取；找不到参数的占位符
+  原样保留。**不支持**复数 / `select` / 数组下标，也没有换语言；
+- 框架自带文案（右键菜单、窗口菜单）固定一种语言：默认简体中文，开 `builtin-en` feature 换英文
+  （`i18n` 开着时该 feature 被忽略）。
+
 ### 12.2 两个宏的分工
 
 | | 产物 | 用在哪 | 换语言 |

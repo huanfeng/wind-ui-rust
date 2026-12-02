@@ -1663,6 +1663,7 @@ impl App {
     ///         .build(),
     /// );
     /// ```
+    #[cfg(feature = "i18n")]
     pub fn locales(self, locales: crate::i18n::Locales) -> Self {
         crate::i18n::install(locales);
         self
@@ -1672,6 +1673,7 @@ impl App {
     ///
     /// 与 [`Self::theme_handle`] 并列，但**取它不要求先调 [`Self::locales`]**——语言状态
     /// 在线程局部里，句柄自己不持有任何东西（见 [`LocaleHandle`](crate::i18n::LocaleHandle)）。
+    #[cfg(feature = "i18n")]
     pub fn locale_handle(&mut self) -> crate::i18n::LocaleHandle {
         crate::i18n::LocaleHandle::new()
     }
@@ -2808,6 +2810,7 @@ struct UiHost {
     tree: Tree,
     engine: PlatformTextEngine,
     /// 上一帧所用的语言目录（指针比对用，见 `begin_frame`）。
+    #[cfg(feature = "i18n")]
     lang_seen: Option<Rc<crate::i18n::Catalog>>,
     /// 正显示着输入法合成串的节点。焦点可能在合成中被程序移走，清合成串要清它而不是
     /// 新焦点（否则旧框里的下划线拼音一直留着）。
@@ -3189,6 +3192,7 @@ impl UiHost {
         Self {
             tree,
             engine: PlatformTextEngine::new(),
+            #[cfg(feature = "i18n")]
             lang_seen: None,
             preedit_node: None,
             composing_node: None,
@@ -3571,11 +3575,15 @@ impl UiHost {
         // 脏区局部重画，别处文字停在旧语言上（「第一次点语言按钮没反应」）。指针比对
         // 也顺带覆盖了别的窗口里换的、以及 `LocaleHandle::reload`。
         let theme = self.theme_src.current();
+        #[cfg(feature = "i18n")]
         let lang = crate::i18n::current();
+        #[cfg(feature = "i18n")]
         let lang_changed = self
             .lang_seen
             .as_ref()
             .is_some_and(|seen| !Rc::ptr_eq(seen, &lang));
+        #[cfg(not(feature = "i18n"))]
+        let lang_changed = false;
         if !Rc::ptr_eq(&theme, &self.theme) || lang_changed {
             self.damage.needs_full = true;
             self.damage.needs_relayout = true;
@@ -3584,7 +3592,10 @@ impl UiHost {
         let (m0, m1) = (&self.theme.metrics, &theme.metrics);
         let family_changed = theme.font_family != self.theme.font_family
             || (m0.font_md, m0.font_sm, m0.font_xs) != (m1.font_md, m1.font_sm, m1.font_xs);
-        self.lang_seen = Some(lang);
+        #[cfg(feature = "i18n")]
+        {
+            self.lang_seen = Some(lang);
+        }
         self.theme = theme;
         crate::theme::set_current(self.theme.clone());
         // 菜单宽度只在打开时量一次；开着菜单换了默认字族（典型是粘滞的「字体」菜单项）
@@ -6410,6 +6421,7 @@ mod tests {
     /// 只唤起当前窗口。少这一笔，设置窗里点了"English"，主窗还停在中文——除非应用碰巧
     /// 同时写了个信号。
     #[test]
+    #[cfg(feature = "i18n")]
     fn locale_switch_requests_cross_window_refresh() {
         let mut app = App::new("t", 100, 100);
         let lang = app.locale_handle();
@@ -6438,6 +6450,7 @@ mod tests {
     /// 2. 换语言后必须给出新标题——这正是 `App::title` 存在的理由。
     /// 3. 紧接着再问必须是 `None`——比对逻辑真的生效了，而不是每次都返回 `Some`。
     #[test]
+    #[cfg(feature = "i18n")]
     fn window_title_follows_the_language() {
         use crate::platform::AppHandler;
         crate::i18n::install(
@@ -6471,6 +6484,7 @@ mod tests {
     /// `build_new_window` → 那个 `UiHost`。中间任一环漏接的症状都是"子窗标题不跟随"，
     /// 而子窗要真窗口才看得见，自测最容易漏。
     #[test]
+    #[cfg(feature = "i18n")]
     fn child_window_title_follows_the_language() {
         use crate::platform::AppHandler;
         crate::i18n::install(
@@ -6517,6 +6531,7 @@ mod tests {
     /// 这条守的是兼容性——`take_window_title` 是每帧都调的新通路，它对既有应用必须
     /// 完全无声。
     #[test]
+    #[cfg(feature = "i18n")]
     fn window_title_is_never_pushed_without_a_source() {
         use crate::platform::AppHandler;
         let mut host = App::new("固定标题", 100, 100)
@@ -6538,6 +6553,7 @@ mod tests {
     /// 下一帧——实测症状是「启动后第一次点语言按钮界面不变，再点一次才切过去」：
     /// 那一帧只按按钮自己的小脏区局部重画，别处的文字停在旧语言上。
     #[test]
+    #[cfg(feature = "i18n")]
     fn language_switch_from_a_click_repaints_the_whole_window() {
         use crate::event::{MouseButton, PointerEvent, PointerKind};
         use crate::platform::AppHandler;
@@ -6591,6 +6607,7 @@ mod tests {
     /// 验收靠故意破坏：把 `i18n::invalidate` 里的 `request_repaint` 去掉，或让
     /// `TextContent::Msg` 在构建期定格（改成 `Static`），这条必须红。
     #[test]
+    #[cfg(feature = "i18n")]
     fn switching_language_moves_the_sibling_control() {
         crate::i18n::install(
             crate::i18n::Locales::builder()

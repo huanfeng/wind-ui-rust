@@ -18,6 +18,10 @@ pub mod app;
 pub mod core;
 pub mod event;
 pub mod geometry;
+#[cfg(feature = "i18n")]
+pub mod i18n;
+#[cfg(not(feature = "i18n"))]
+#[path = "i18n_off.rs"]
 pub mod i18n;
 pub mod icon;
 pub mod platform;
@@ -49,6 +53,7 @@ pub mod prelude {
         WindowState,
     };
     pub use crate::geometry::{Color, Corners, Insets, Point, Rect, Size};
+    #[cfg(feature = "i18n")]
     pub use crate::i18n::{Initial, LocaleHandle, LocaleInfo, Locales};
     pub use crate::icon::{brand_icon, brand_icon_at, IconSource, WindowIcon};
     pub use crate::platform::{

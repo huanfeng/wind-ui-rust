@@ -35,7 +35,7 @@ cargo build --all-targets
 cargo test
 cargo clippy --all-targets        # 须零警告
 # 下面两档 CI 同样会跑，且**只在那里编译**——本地默认档一行都碰不到
-cargo clippy --no-default-features --all-targets   # svg/d2d 关闭时的门控
+cargo clippy --no-default-features --all-targets   # svg/d2d/i18n 关闭时的门控
 cargo clippy --all-targets --features gpu          # 非 macOS 的 GPU 后端（离屏测试）
 cargo test --features gpu --lib
 ```

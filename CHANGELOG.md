@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **`i18n` feature（默认开）**：`default-features = false` 时关闭多语言，不再链入 TOML 解析、复数规则与译文目录，最小示例省约 142 KiB。关闭后 `t!`/`tr!` 仍可用，key 即文案模板，支持 `{名字}`/`{0}` 占位与 `Signal` 参数；框架自带文案固定为一种语言，默认简体中文，`builtin-en` 换英文。不支持复数与换语言。`examples/i18n.rs` 声明了 `required-features = ["i18n"]`。
+
 ## [0.39.1] - 2026-12-01
 
 ### 修复

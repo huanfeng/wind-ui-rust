@@ -8475,6 +8475,7 @@ mod tests {
 
     /// 装一份中 / 英两语的测试目录（固定从中文起步）。英文译文刻意更长，便于同时
     /// 断言"量出来的宽度也变了"。
+    #[cfg(feature = "i18n")]
     fn install_container_locales() {
         crate::i18n::install(
             crate::i18n::Locales::builder()
@@ -8502,6 +8503,7 @@ mod tests {
     /// 判据必须是同一棵树：构建期就把译文定格成 `String` 的实现，重建树也能画出新语言，
     /// 只有不重建、仍画出新字才说明控件真的每帧现取。
     #[test]
+    #[cfg(feature = "i18n")]
     fn container_constructors_follow_language_switch() {
         install_container_locales();
         let sel = signal(0usize);
@@ -8617,6 +8619,7 @@ mod tests {
     /// `.tooltip(t!(..))`：悬停提示在弹出时现取，换语言后同一节点给出新译文。
     /// 表单行限行时挂的"看全文"提示走的也是这条（`clamp_lines` 不在构建期 resolve）。
     #[test]
+    #[cfg(feature = "i18n")]
     fn tooltip_follows_language_switch() {
         install_container_locales();
         let mut tree = Tree::new();

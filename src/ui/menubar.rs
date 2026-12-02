@@ -265,6 +265,7 @@ mod tests {
     /// 旧实现里也能对（只要重建控件），唯有同一个控件实例量出不同宽度，才说明它真的
     /// 每次都去查了当前语言。
     #[test]
+    #[cfg(feature = "i18n")]
     fn 标题跟随换语言() {
         crate::i18n::install(
             crate::i18n::Locales::builder()

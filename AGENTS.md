@@ -43,7 +43,8 @@ cargo test                               # 单元测试（须全绿）
 
 # 非默认档：CI 跑，本地默认档编译不到。改 src/render/gpu/、src/platform/、或任何会被
 # 后端缓存键引用的类型（TextStyle、Image…）时必跑——漏过两次真实缺陷，见 CONTRIBUTING。
-cargo clippy --no-default-features --all-targets
+cargo clippy --no-default-features --all-targets      # 同时是 i18n 关闭档（i18n_off.rs 替身）
+cargo test --lib --no-default-features --features svg,wayland   # 关闭档单测；改 i18n 公共面时必跑
 cargo clippy --all-targets --features gpu,image-formats   # 可选图片格式搭 gpu 档一起检查
 cargo test --features gpu,image-formats --lib
 
