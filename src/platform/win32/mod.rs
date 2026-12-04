@@ -3387,11 +3387,18 @@ unsafe fn run_window_op(hwnd: HWND, op: Option<WindowOp>) {
         Some(WindowOp::Maximize) => {
             let _ = ShowWindow(hwnd, SW_MAXIMIZE);
         }
-        Some(WindowOp::ToggleFullscreen) => fullscreen::toggle(hwnd),
+        Some(WindowOp::ToggleFullscreen) => {
+            fullscreen::toggle(hwnd);
+            // 全屏的进退靠改样式 + 摆放，系统是否派发 WM_SIZE 取决于前后尺寸是否变化，
+            // 不能指望它来推状态；操作完成后主动推一次，快照即刻收敛。
+            push_window_state(hwnd);
+        }
         // SW_RESTORE 同时覆盖"从最大化还原"与"从最小化还原"；全屏中则先退出全屏
         // （回到进入前的样式与摆放，其中已含「此前是否最大化」），不再叠一次 SW_RESTORE。
         Some(WindowOp::Restore) => {
-            if !fullscreen::exit_if_fullscreen(hwnd) {
+            if fullscreen::exit_if_fullscreen(hwnd) {
+                push_window_state(hwnd);
+            } else {
                 let _ = ShowWindow(hwnd, SW_RESTORE);
             }
         }

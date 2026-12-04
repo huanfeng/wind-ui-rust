@@ -4022,6 +4022,10 @@ impl EventCtx<'_> {
     ///
     /// 全屏覆盖所在显示器、隐藏标题栏与任务栏；退出后回到进入前的位置与样式。当前是否
     /// 全屏见 [`window_state`](Self::window_state) 的 `fullscreen`。
+    ///
+    /// 本方法只登记意图，平台在本次事件回调返回后才落地（`window_state()` 是回调开始时的
+    /// 快照，本回调内不会变）。需要即刻仲裁时读 [`main_window_state`](crate::main_window_state)
+    /// （Linux 暂返回 `None`）。其他窗口操作（`maximize` / `restore` 等）同理。
     pub fn toggle_fullscreen(&mut self) {
         self.out.window_op = Some(WindowOp::ToggleFullscreen);
     }
