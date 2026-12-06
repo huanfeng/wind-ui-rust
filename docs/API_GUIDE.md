@@ -2742,6 +2742,28 @@ Window::new("批注", 240, 120)
   多与 `frameless` 一起用。归属窗口（`owned` / `modal`）本就不占任务栏，不必再设。
 - macOS 没有窗口级的任务栏按钮（Dock 图标是应用级的），`skip_taskbar` 取的是同一意图在这个
   平台上最近的对应。
+- **读回位置、按显示器摆放**：`windui::event::window_rect(WindowTarget::Main)`（或
+  `WindowTarget::Single(key)`）给出窗口外框的屏幕矩形，`windui::event::monitors()` 列出每块
+  显示器的 `bounds` / `work_area`（扣掉任务栏、菜单栏、Dock）/ `scale` / `primary`。两者与
+  `position` 同一坐标口径，读出来的值能原样传回。多屏摆放请逐块判断窗口落在哪块屏、按那块屏
+  的 `work_area` 钳制，**别拿所有屏的包围盒当屏幕**——屏幕高度不一或错开摆放时包围盒里有大片
+  空白，窗口会落到屏幕外。两者都向系统现查，界面线程上任何时机可调。Windows `GetWindowRect` /
+  `EnumDisplayMonitors`，X11 根窗口坐标 + `_NET_FRAME_EXTENTS` / RandR 1.5 `GetMonitors` 与
+  `_NET_WORKAREA`（X11 没有逐屏 DPI，`scale` 各屏同为全局缩放；EWMH 也没有逐屏工作区，
+  `work_area` 是桌面工作区与各屏求交的近似，面板只在较矮那块屏上时扣不掉），macOS `NSWindow.frame` /
+  `NSScreen`；**Wayland 协议不暴露屏幕坐标**，`monitors()` 为空、`window_rect` 恒为 `None`。
+  ```rust
+  use windui::event::{monitors, window_rect, WindowTarget};
+  // 迷你条贴到主窗所在那块屏的工作区右下角。
+  if let Some(win) = window_rect(WindowTarget::Main) {
+      let center = windui::geometry::Point::new(win.x + win.w / 2, win.y + win.h / 2);
+      if let Some(m) = monitors().into_iter().find(|m| m.bounds.contains(center)) {
+          let (x, y) = (m.work_area.right() - 240, m.work_area.bottom() - 60);
+          // ctx.open_window(Window::new("迷你条", 240, 60).position(x, y)…)
+          let _ = (x, y);
+      }
+  }
+  ```
 - 运行期切换置顶用 `ctx.set_always_on_top(bool)`（控件回调里，作用于本窗口）。把窗口唤到前台
   不需要另一个方法：`ctx.show_window()` 就是显示并激活，最小化的会先还原。
 

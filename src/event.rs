@@ -546,6 +546,47 @@ pub fn request_window_op(target: WindowTarget, op: WindowOp) {
     crate::anim::request_repaint();
 }
 
+/// 一块显示器（[`monitors`]）。
+///
+/// 坐标口径与 [`App::position`](crate::app::App::position) 相同——**平台原生屏幕坐标**，
+/// y 向下：Windows 与 X11 是物理像素（Windows 原点在主屏左上、可为负；X11 原点在虚拟桌面
+/// 左上），macOS 是点（原点在主屏左上，框架已把 AppKit 的左下原点翻过来）。读出来的值能
+/// 原样传回 `position`。
+#[derive(Debug, Clone, Copy, PartialEq)]
+pub struct Monitor {
+    /// 整块屏幕的矩形。
+    pub bounds: crate::geometry::Rect,
+    /// 去掉任务栏 / 菜单栏 / Dock 后可放窗口的区域。拿不到时等于 `bounds`。X11 上是桌面
+    /// 工作区（`_NET_WORKAREA`）与本屏求交的近似：EWMH 没有逐屏工作区。
+    pub work_area: crate::geometry::Rect,
+    /// 这块屏的缩放（1.0 = 96 DPI）。X11 没有逐屏 DPI，各屏同为全局缩放。
+    pub scale: f32,
+    /// 是否主屏。
+    pub primary: bool,
+}
+
+/// 枚举当前的全部显示器，按平台给出的顺序（主屏不一定在第一位，看 `primary`）。
+///
+/// 多屏摆放要按它逐块判断，**别拿所有屏的包围盒当屏幕**：两块屏高度不一或错开摆放时，
+/// 包围盒里有大片不属于任何屏的空白，窗口放进去就落在屏幕外。
+///
+/// 每次调用都向系统现查（显示器随时可能插拔），界面线程上调用。Wayland 协议不向应用
+/// 暴露屏幕坐标，返回空列表；拿不到信息时同样返回空列表。
+pub fn monitors() -> Vec<Monitor> {
+    crate::platform::monitors()
+}
+
+/// 窗口外框在屏幕上的矩形（含系统标题栏与边框），坐标口径同 [`Monitor`]。
+///
+/// 目标不存在（主窗已关、单例键无窗口、常驻模式没有主窗）时返回 `None`；Wayland 协议不
+/// 暴露窗口位置，恒为 `None`。界面线程上调用，向系统现查，任何时机都成立。
+///
+/// Windows 上是 `GetWindowRect`：Windows 10 起含左右下三边不可见的缩放边（约 7 像素），
+/// 与 `position` 设置时的口径一致，故能原样传回。
+pub fn window_rect(target: WindowTarget) -> Option<crate::geometry::Rect> {
+    crate::platform::window_rect(&target)
+}
+
 /// 取走全部按目标排队的窗口操作（平台层在关窗、开窗之后落地）。
 pub(crate) fn take_targeted_ops() -> Vec<(WindowTarget, WindowOp)> {
     PENDING_TARGETED_OPS.with(|q| std::mem::take(&mut *q.borrow_mut()))

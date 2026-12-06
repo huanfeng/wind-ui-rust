@@ -12,6 +12,7 @@ pub mod dragdrop;
 pub(crate) mod file_icon;
 mod fullscreen;
 pub mod hotkey;
+pub(crate) mod screen;
 pub mod tray;
 mod tsf;
 

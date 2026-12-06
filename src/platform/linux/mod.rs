@@ -40,6 +40,7 @@ mod hotkey;
 mod ime;
 mod keys;
 mod notify;
+pub(crate) mod screen;
 pub(crate) mod startup;
 pub(crate) mod sys;
 mod tray_sni;
@@ -96,6 +97,7 @@ pub(crate) fn run(
         #[cfg(feature = "wayland")]
         match wayland::connect() {
             Ok(session) => {
+                let _running = screen::WaylandRunning::enter();
                 wayland::run_windowed(session, cfg, handler, waker, single);
                 return true;
             }
@@ -272,7 +274,7 @@ pub fn drag_files_with(
 thread_local! {
     /// 本线程上仍存活的单例窗口键（`Window::single`），见 [`SingleRegistration`]。
     /// 用多重集（`Vec`）而非集合：同键并存本不该发生，但真发生了也要等最后一个关掉才算关。
-    static OPEN_SINGLES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+    static OPEN_SINGLES: std::cell::RefCell<Vec<(String, u32)>> = const { std::cell::RefCell::new(Vec::new()) };
 }
 
 /// 单例窗口键的登记凭据：建窗时取得、随窗口结构体一起 drop 时注销。
@@ -280,23 +282,31 @@ thread_local! {
 /// 用 RAII 而不是在 `close_window` 里显式注销：X11 / Wayland 后端的窗口表各有删除路径，
 /// 后端整体析构（退出、出错返回）时窗口也不一定逐个走关闭——凭据挂在窗口结构体上，
 /// 窗口不在了键就一定不在，不会留下「占着键的鬼窗口」让 `window_open` 永远答 true。
-pub(super) struct SingleRegistration(String);
+/// 同时记下后端的原生窗口 id（X11 窗口号 / Wayland 后端的窗口键），供按单例键的查询
+/// （`event::window_rect`）找到那扇窗口。
+pub(super) struct SingleRegistration(String, u32);
 
 impl SingleRegistration {
     /// 无单例键的窗口不登记，返回 `None`。
-    pub(super) fn new(key: Option<&str>) -> Option<Self> {
+    pub(super) fn new(key: Option<&str>, native_id: u32) -> Option<Self> {
         let key = key?.to_owned();
-        OPEN_SINGLES.with(|s| s.borrow_mut().push(key.clone()));
-        Some(Self(key))
+        OPEN_SINGLES.with(|s| s.borrow_mut().push((key.clone(), native_id)));
+        Some(Self(key, native_id))
     }
+}
+
+/// 带这个单例键的窗口的原生 id（同键并存时取最早登记的那个）。
+pub(super) fn single_native_id(key: &str) -> Option<u32> {
+    OPEN_SINGLES.with(|s| s.borrow().iter().find(|(k, _)| k == key).map(|(_, id)| *id))
 }
 
 impl Drop for SingleRegistration {
     fn drop(&mut self) {
         OPEN_SINGLES.with(|s| {
             let mut s = s.borrow_mut();
-            if let Some(i) = s.iter().position(|k| *k == self.0) {
-                s.swap_remove(i);
+            // 按（键，id）精确注销：同键并存时删错条目会让按键查询命中已销毁的窗口。
+            if let Some(i) = s.iter().position(|(k, id)| *k == self.0 && *id == self.1) {
+                s.remove(i);
             }
         });
     }
@@ -305,7 +315,7 @@ impl Drop for SingleRegistration {
 /// 见 `win32::single_window_open`：带这个单例键的窗口当前是否开着（隐藏也算开着）。
 /// 读的是线程局部登记表，不借后端，任何时机都可调。
 pub(crate) fn single_window_open(key: &str) -> bool {
-    OPEN_SINGLES.with(|s| s.borrow().iter().any(|k| k == key))
+    OPEN_SINGLES.with(|s| s.borrow().iter().any(|(k, _)| k == key))
 }
 
 #[cfg(test)]
@@ -315,7 +325,7 @@ mod tests {
     #[test]
     fn single_registration_tracks_window_lifetime() {
         assert!(!single_window_open("reg-a"));
-        let a = SingleRegistration::new(Some("reg-a"));
+        let a = SingleRegistration::new(Some("reg-a"), 1);
         assert!(a.is_some());
         assert!(single_window_open("reg-a"));
         assert!(!single_window_open("reg-b"));
@@ -325,13 +335,13 @@ mod tests {
 
     #[test]
     fn single_registration_skips_unkeyed_windows() {
-        assert!(SingleRegistration::new(None).is_none());
+        assert!(SingleRegistration::new(None, 1).is_none());
     }
 
     #[test]
     fn single_registration_duplicate_key_stays_open_until_last_drop() {
-        let a = SingleRegistration::new(Some("reg-dup"));
-        let b = SingleRegistration::new(Some("reg-dup"));
+        let a = SingleRegistration::new(Some("reg-dup"), 1);
+        let b = SingleRegistration::new(Some("reg-dup"), 1);
         drop(a);
         assert!(single_window_open("reg-dup"));
         drop(b);

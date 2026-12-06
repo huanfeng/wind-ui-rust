@@ -175,6 +175,55 @@ pub(super) fn run_targeted_ops() {
     }
 }
 
+/// AppKit 矩形（原点在主屏左下、y 向上，点）换成接口口径（原点在主屏左上、y 向下）。
+/// 与 `WindowConfig::position` 落地时 `setFrameTopLeftPoint` 的翻转互逆。
+fn flip_to_top_left(r: NSRect, primary_height: f64) -> crate::geometry::Rect {
+    crate::geometry::Rect::new(
+        r.origin.x.round() as i32,
+        (primary_height - r.origin.y - r.size.height).round() as i32,
+        r.size.width.round() as i32,
+        r.size.height.round() as i32,
+    )
+}
+
+/// 主屏（`screens` 第一项，菜单栏所在那块）的高度；翻转 y 轴的基准。
+fn primary_screen_height(mtm: MainThreadMarker) -> Option<f64> {
+    NSScreen::screens(mtm)
+        .firstObject()
+        .map(|s| s.frame().size.height)
+}
+
+/// 见 [`crate::event::monitors`]。主屏 = `screens` 的第一项（不是 `mainScreen`，那是键盘
+/// 焦点所在屏）。
+pub(crate) fn monitors() -> Vec<crate::event::Monitor> {
+    let Some(mtm) = MainThreadMarker::new() else {
+        return Vec::new();
+    };
+    let Some(ph) = primary_screen_height(mtm) else {
+        return Vec::new();
+    };
+    NSScreen::screens(mtm)
+        .iter()
+        .enumerate()
+        .map(|(i, s)| crate::event::Monitor {
+            bounds: flip_to_top_left(s.frame(), ph),
+            work_area: flip_to_top_left(s.visibleFrame(), ph),
+            scale: s.backingScaleFactor() as f32,
+            primary: i == 0,
+        })
+        .collect()
+}
+
+/// 见 [`crate::event::window_rect`]：`NSWindow.frame`（含标题栏）翻到左上原点。
+pub(crate) fn window_rect(target: &crate::event::WindowTarget) -> Option<crate::geometry::Rect> {
+    let mtm = MainThreadMarker::new()?;
+    let win = match target {
+        crate::event::WindowTarget::Main => MAIN_WINDOW.with(|w| w.borrow().clone())?,
+        crate::event::WindowTarget::Single(key) => find_single_window(key)?,
+    };
+    Some(flip_to_top_left(win.frame(), primary_screen_height(mtm)?))
+}
+
 /// [`crate::event::main_window_state`] 的 macOS 落地：读主窗 NSWindow 的属性
 /// （isZoomed / isMiniaturized / isVisible / styleMask），任何时机成立。
 ///

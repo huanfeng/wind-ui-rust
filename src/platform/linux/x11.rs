@@ -261,6 +261,9 @@ pub(super) fn run_windowed(
         eprintln!("[windui] X 服务器初始化失败（不支持的像素格式或原子请求失败）");
         return false;
     };
+    // 显示器 / 窗口外框查询（`event::monitors` / `window_rect`）走这条连接；凭据随本函数
+    // 返回而注销。
+    let _screen = super::screen::install(x.conn.clone(), x.root, x.scale);
     if let Some(t) = cfg.tray.take() {
         x.tray = Some(TrayHost::install(t, &Bus::Session));
     }
@@ -277,6 +280,7 @@ pub(super) fn run_windowed(
     } else {
         let main = x.create_window(&cfg, handler, None);
         x.main = main;
+        super::screen::set_main(main);
         main
     };
     // 桌面启动器给的启动 id（见 `startup`）：映射前挂到主窗口上，映射后广播 remove——两者都是
@@ -617,7 +621,7 @@ impl X11 {
             frameless: cfg.frameless,
             resizable: cfg.resizable,
             single: cfg.single.clone(),
-            _single_reg: super::SingleRegistration::new(cfg.single.as_deref()),
+            _single_reg: super::SingleRegistration::new(cfg.single.as_deref(), id),
             owner,
             modal: cfg.modal && owner.is_some(),
             argb,
@@ -2431,6 +2435,15 @@ fn create_blank_cursor(conn: &RustConnection, root: Window) -> Option<xproto::Cu
 
 /// DPI 缩放：`WINDUI_SCALE` 环境变量优先，其次 X 资源库里的 `Xft.dpi`（桌面环境的
 /// 缩放设置最终都落到这里），再次 `GDK_SCALE`，都没有按 1.0。
+/// 不经后端（还没 `run` 时）按同一规则估缩放，供 `screen` 的临时连接用。
+pub(super) fn probe_scale(conn: &RustConnection, root: Window) -> f32 {
+    Atoms::new(conn)
+        .ok()
+        .and_then(|c| c.reply().ok())
+        .map(|a| detect_scale(conn, root, &a))
+        .unwrap_or(1.0)
+}
+
 fn detect_scale(conn: &RustConnection, root: Window, atoms: &Atoms) -> f32 {
     if let Some(s) = std::env::var("WINDUI_SCALE")
         .ok()

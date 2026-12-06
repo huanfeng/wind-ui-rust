@@ -109,6 +109,8 @@ pub(crate) use win32::query_main_window_state;
 #[cfg(windows)]
 pub(crate) use win32::run;
 #[cfg(windows)]
+pub(crate) use win32::screen::{monitors, window_rect};
+#[cfg(windows)]
 pub(crate) use win32::single_window_open;
 #[cfg(windows)]
 pub(crate) use win32::system_prefers_dark;
@@ -144,6 +146,9 @@ pub(crate) fn query_main_window_state() -> Option<crate::event::WindowState> {
 /// 那条路永远只去关一个不存在的窗口——界面再也唤不出来；恒假最坏是重复开窗请求，而那条
 /// 路上还有 `Window::single` 兜着（已开着就激活既有的那个）。
 #[cfg(target_os = "macos")]
+pub(crate) use macos::window::{monitors, window_rect};
+
+#[cfg(target_os = "macos")]
 pub(crate) fn single_window_open(_key: &str) -> bool {
     false
 }
@@ -156,6 +161,8 @@ pub use linux::clipboard::LinuxClipboard as Clipboard;
 pub use linux::open_url;
 #[cfg(target_os = "linux")]
 pub(crate) use linux::run;
+#[cfg(target_os = "linux")]
+pub(crate) use linux::screen::{monitors, window_rect};
 #[cfg(target_os = "linux")]
 pub(crate) use linux::single_window_open;
 #[cfg(target_os = "linux")]

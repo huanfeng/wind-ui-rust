@@ -615,7 +615,7 @@ impl Wl {
             resizable: cfg.resizable,
             frameless: cfg.frameless,
             single: cfg.single.clone(),
-            _single_reg: super::SingleRegistration::new(cfg.single.as_deref()),
+            _single_reg: super::SingleRegistration::new(cfg.single.as_deref(), key),
             owner,
             modal: cfg.modal && owner.is_some(),
             scale: guess,
