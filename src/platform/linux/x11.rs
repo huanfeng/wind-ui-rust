@@ -71,6 +71,7 @@ x11rb::atom_manager! {
         _NET_WM_STATE_MODAL,
         _NET_WM_STATE_SKIP_TASKBAR,
         _NET_WM_STATE_SKIP_PAGER,
+        _NET_WM_STATE_ABOVE,
         _NET_WM_WINDOW_TYPE,
         _NET_WM_WINDOW_TYPE_NORMAL,
         _NET_WM_WINDOW_TYPE_DIALOG,
@@ -110,6 +111,9 @@ struct Win {
     /// 不在任务栏占按钮（`WindowConfig::skip_taskbar`）。映射前写进 `_NET_WM_STATE`，
     /// 每次从隐藏（撤回）态重新映射前要补写，见 [`X11::write_initial_state`]。
     skip_taskbar: bool,
+    /// 置顶（`WindowConfig::always_on_top` / `WindowOp::SetAlwaysOnTop`）。与 `skip_taskbar`
+    /// 一样写进 `_NET_WM_STATE`，撤回再映射前要补写。
+    always_on_top: bool,
     /// 物理像素尺寸。
     w: i32,
     h: i32,
@@ -594,7 +598,12 @@ impl X11 {
                 &[o],
             );
         }
-        self.write_initial_state(id, cfg.modal && owner.is_some(), cfg.skip_taskbar);
+        self.write_initial_state(
+            id,
+            cfg.modal && owner.is_some(),
+            cfg.skip_taskbar,
+            cfg.always_on_top,
+        );
         if let Some(src) = &cfg.icon {
             self.set_icon(id, src);
         }
@@ -613,6 +622,7 @@ impl X11 {
             modal: cfg.modal && owner.is_some(),
             argb,
             skip_taskbar: cfg.skip_taskbar,
+            always_on_top: cfg.always_on_top,
             w: pw,
             h: ph,
             pixmap: None,
@@ -711,8 +721,8 @@ impl X11 {
             // 我们的隐藏是 unmap（撤回），而 EWMH 让 WM 在撤回时删掉 `_NET_WM_STATE`——
             // 不补回的话，隐藏再唤起的窗口就回到任务栏上了（模态标记同理）。
             if was_hidden {
-                let (modal, skip) = (w.modal, w.skip_taskbar);
-                self.reassert_state(id, modal, skip);
+                let (modal, skip, above) = (w.modal, w.skip_taskbar, w.always_on_top);
+                self.reassert_state(id, modal, skip, above);
             }
         }
         let _ = self.conn.map_window(id);
@@ -730,18 +740,14 @@ impl X11 {
     /// 我们没发，WM 便仍在管理它，`_NET_WM_STATE` 里还留着最大化等它维护的状态。这时
     /// 直接改写属性会把那些状态整个抹掉，只能按 EWMH 发「add」客户端消息。故先看
     /// `WM_STATE`：不存在或为 Withdrawn(0) 才算撤回，可以像建窗时那样直接写。
-    fn reassert_state(&self, id: Window, modal: bool, skip_taskbar: bool) {
+    fn reassert_state(&self, id: Window, modal: bool, skip_taskbar: bool, above: bool) {
         let a = self.atoms;
-        let managed = self
-            .conn
-            .get_property(false, id, a.WM_STATE, a.WM_STATE, 0, 1)
-            .ok()
-            .and_then(|c| c.reply().ok())
-            .and_then(|r| r.value32().and_then(|mut v| v.next()))
-            .is_some_and(|state| state != 0);
-        if !managed {
-            self.write_initial_state(id, modal, skip_taskbar);
+        if !self.is_managed(id) {
+            self.write_initial_state(id, modal, skip_taskbar, above);
             return;
+        }
+        if above {
+            self.client_message(id, a._NET_WM_STATE, [1, a._NET_WM_STATE_ABOVE, 0, 1, 0]);
         }
         // data: [动作(1=add), 属性1, 属性2, 来源(1=应用), 0]
         if modal {
@@ -762,9 +768,20 @@ impl X11 {
         }
     }
 
+    /// WM 是否还管着这扇窗口：`WM_STATE` 存在且不是 Withdrawn(0)。一次同步往返。
+    fn is_managed(&self, id: Window) -> bool {
+        let a = self.atoms;
+        self.conn
+            .get_property(false, id, a.WM_STATE, a.WM_STATE, 0, 1)
+            .ok()
+            .and_then(|c| c.reply().ok())
+            .and_then(|r| r.value32().and_then(|mut v| v.next()))
+            .is_some_and(|state| state != 0)
+    }
+
     /// 映射前写入的初始 `_NET_WM_STATE`（EWMH：映射前直接写属性，映射后要改得发客户端消息）。
-    /// 两项都没有时不写——已映射过的窗口删属性也无意义，撤回时 WM 已经删了。
-    fn write_initial_state(&self, id: Window, modal: bool, skip_taskbar: bool) {
+    /// 一项都没有时删掉属性（新窗口上是空操作）。
+    fn write_initial_state(&self, id: Window, modal: bool, skip_taskbar: bool, above: bool) {
         let a = self.atoms;
         let mut state = Vec::new();
         if modal {
@@ -772,6 +789,9 @@ impl X11 {
         }
         if skip_taskbar {
             state.extend([a._NET_WM_STATE_SKIP_TASKBAR, a._NET_WM_STATE_SKIP_PAGER]);
+        }
+        if above {
+            state.push(a._NET_WM_STATE_ABOVE);
         }
         if !state.is_empty() {
             let _ = self.conn.change_property32(
@@ -781,6 +801,9 @@ impl X11 {
                 AtomEnum::ATOM,
                 &state,
             );
+        } else {
+            // 运行期取消置顶时撤回着的窗口可能还带着旧属性，删掉。
+            let _ = self.conn.delete_property(id, a._NET_WM_STATE);
         }
     }
 
@@ -881,6 +904,25 @@ impl X11 {
             WindowOp::Hide => {
                 self.windows[i].hidden = true;
                 let _ = self.conn.unmap_window(id);
+            }
+            WindowOp::SetAlwaysOnTop(on) => {
+                let w = &mut self.windows[i];
+                w.always_on_top = on;
+                let (modal, skip, mapped) = (w.modal, w.skip_taskbar, w.mapped);
+                // WM 管着的窗口（映射着或最小化）：发 EWMH add(1) / remove(0)。
+                let a = self.atoms;
+                let action = u32::from(on);
+                self.client_message(
+                    id,
+                    a._NET_WM_STATE,
+                    [action, a._NET_WM_STATE_ABOVE, 0, 1, 0],
+                );
+                // 撤回着的窗口 WM 不接消息：直接改写属性，下次映射时生效。映射着的窗口
+                // 一律只走消息——整体改写会抹掉 WM 维护的最大化 / 全屏位（有的 WM 不写
+                // `WM_STATE`，单看它会误判）。
+                if !mapped && !self.is_managed(id) {
+                    self.write_initial_state(id, modal, skip, on);
+                }
             }
         }
     }

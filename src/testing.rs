@@ -258,6 +258,17 @@ mod tests {
     ///
     /// 没有它时错在哪：`HotkeyCtx::take_op` 是 `pub(crate)`，下游读不出回调请求了什么，
     /// 「按下热键确实把窗口调出来了」测不了。
+    /// 置顶走窗口操作通路：控件回调里请求，宿主经 `DispatchResult::window_op` 交给平台。
+    #[test]
+    fn set_always_on_top_reaches_dispatch_result() {
+        use crate::event::WindowOp;
+
+        let r = super::run_with_ctx(|ctx| ctx.set_always_on_top(true));
+        assert_eq!(r.window_op, Some(WindowOp::SetAlwaysOnTop(true)));
+        let r = super::run_with_ctx(|ctx| ctx.set_always_on_top(false));
+        assert_eq!(r.window_op, Some(WindowOp::SetAlwaysOnTop(false)));
+    }
+
     #[test]
     fn hotkey_callback_intent_is_readable() {
         use crate::event::WindowOp;

@@ -177,6 +177,7 @@ impl Window {
                 icon: None,
                 position: None,
                 skip_taskbar: false,
+                always_on_top: false,
                 activate_on_show: true,
                 window_outline: Default::default(),
                 window_corner: Default::default(),
@@ -358,6 +359,14 @@ impl Window {
     /// 不提供最小化。
     pub fn skip_taskbar(mut self, on: bool) -> Self {
         self.req.skip_taskbar = on;
+        self
+    }
+
+    /// 窗口置顶（默认 false）：浮在其他应用的普通窗口之上，用于迷你条、贴图、悬浮球。
+    /// 运行期切换用 [`EventCtx::set_always_on_top`](crate::core::EventCtx::set_always_on_top)。
+    /// 各平台落地见 [`App::always_on_top`]。
+    pub fn always_on_top(mut self, on: bool) -> Self {
+        self.req.always_on_top = on;
         self
     }
 
@@ -719,6 +728,7 @@ fn build_new_window(
         // 默认值，症状是「设了却不生效」。
         position: req.position,
         skip_taskbar: req.skip_taskbar,
+        always_on_top: req.always_on_top,
         activate_on_show: req.activate_on_show,
         window_outline: req.window_outline,
         window_corner: req.window_corner,
@@ -1273,6 +1283,7 @@ impl App {
                 icon: None,
                 position: None,
                 skip_taskbar: false,
+                always_on_top: false,
                 activate_on_show: true,
                 window_outline: Default::default(),
                 window_corner: Default::default(),
@@ -1525,6 +1536,18 @@ impl App {
     /// 随能力位隐藏。
     pub fn skip_taskbar(mut self, on: bool) -> Self {
         self.cfg.skip_taskbar = on;
+        self
+    }
+
+    /// 窗口置顶（默认 false）：浮在其他应用的普通窗口之上，用于迷你条、贴图、悬浮球。
+    /// 运行期切换用 [`EventCtx::set_always_on_top`](crate::core::EventCtx::set_always_on_top)。
+    ///
+    /// - **Windows**：`WS_EX_TOPMOST`；运行期 `SetWindowPos(HWND_TOPMOST / HWND_NOTOPMOST)`。
+    /// - **X11**：`_NET_WM_STATE_ABOVE`，隐藏再唤起后补回。
+    /// - **macOS**：窗口层级 `NSFloatingWindowLevel`。
+    /// - **Wayland**：没有对应协议，忽略。
+    pub fn always_on_top(mut self, on: bool) -> Self {
+        self.cfg.always_on_top = on;
         self
     }
 
@@ -5808,6 +5831,7 @@ mod tests {
         let req = Window::new("贴图", 120, 80)
             .position(-1920, 40)
             .skip_taskbar(true)
+            .always_on_top(true)
             .activate_on_show(false)
             .window_outline(crate::platform::WindowOutline::Off)
             .window_corner(crate::platform::WindowCorner::Square)
@@ -5822,6 +5846,7 @@ mod tests {
             "副屏在左时坐标为负，原样传下去"
         );
         assert!(cfg.skip_taskbar);
+        assert!(cfg.always_on_top, "置顶没搬就会被静默填成 false");
         assert!(!cfg.activate_on_show);
         assert_eq!(
             cfg.window_outline,
@@ -5841,6 +5866,7 @@ mod tests {
         };
         assert_eq!(cfg.position, None, "对照：不设就交给系统摆放");
         assert!(!cfg.skip_taskbar);
+        assert!(!cfg.always_on_top);
         assert!(cfg.activate_on_show);
         assert_eq!(cfg.window_outline, crate::platform::WindowOutline::Auto);
         assert_eq!(cfg.window_corner, crate::platform::WindowCorner::Round);

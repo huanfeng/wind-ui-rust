@@ -38,6 +38,8 @@ pub enum WindowOp {
     /// 隐藏窗口（进程继续存活）。配合托盘或全局热键使用；
     /// 无托盘图标也无热键时隐藏窗口，用户将无法再唤起它。
     Hide,
+    /// 设置 / 取消窗口置顶，各平台落地见 [`App::always_on_top`](crate::app::App::always_on_top)。
+    SetAlwaysOnTop(bool),
 }
 
 /// 窗口的当前状态与能力快照。
@@ -1581,6 +1583,8 @@ pub struct WindowRequest {
     pub position: Option<(i32, i32)>,
     /// 不在任务栏占按钮（`Window::skip_taskbar`），各平台落地见 `WindowConfig::skip_taskbar`。
     pub skip_taskbar: bool,
+    /// 窗口置顶（`Window::always_on_top`），各平台落地见 `App::always_on_top`。
+    pub always_on_top: bool,
     /// 显示时是否激活窗口，默认 true。Windows 支持，其他平台暂忽略。
     pub activate_on_show: bool,
     /// 无边框外框取色策略（`Window::window_outline`），见 `WindowOutline`。

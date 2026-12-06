@@ -2707,7 +2707,7 @@ Element::button("设置…").on_click(move |ctx| {
 
 **锁定宽高比**：`aspect_ratio(16, 9)`（`App` 与 `Window` 同名）让用户**拖边 / 角缩放**时客户区保持该比例，适合有固有内容比例的应用（视频播放器、图片 / 地图查看器、画中画）。分子分母任一为 0 即不锁。只约束交互缩放：最大化、全屏、初始尺寸不受影响（初始尺寸请自己按比例给）；`resizable(false)` 的窗口忽略它。Windows 拦 `WM_SIZING`（按客户区算，标题栏与边框不计入），X11 写 `WM_NORMAL_HINTS` 的比例提示（执行看窗口管理器，主流 WM 都认），macOS 用 `setContentAspectRatio:`；**Wayland 协议没有比例约束，该后端忽略**。与 `min_size` / `max_size` 同用时，比例修正之后系统仍会按上下限钳制，所以上下限最好本身就落在比例线上。
 
-#### 指定位置与不进任务栏
+#### 指定位置、不进任务栏与置顶
 
 浮窗、贴图、「在用户刚点的位置弹出」的小输入框，要自己定位置、也不该在任务栏占按钮：
 
@@ -2715,16 +2715,18 @@ Element::button("设置…").on_click(move |ctx| {
 Window::new("批注", 240, 120)
     .position(x, y)        // 外框左上角，优先于 centered
     .skip_taskbar(true)    // 不在任务栏占按钮
+    .always_on_top(true)   // 浮在其他应用的普通窗口之上
     .frameless(true)
     .content(|| note_editor())
 ```
 
-`App` 上同名的两项作用于主窗。各平台**能做就做、做不到就忽略**，不报错：
+`App` 上同名的几项作用于主窗。各平台**能做就做、做不到就忽略**，不报错：
 
 | | Windows | X11 | macOS | Wayland |
 |---|---|---|---|---|
 | `position(x, y)` | 物理像素，原点在主屏左上（可为负） | 物理像素，原点在虚拟桌面左上 | 点，原点在主屏左上 | 忽略（协议不允许应用定位） |
 | `skip_taskbar` | `WS_EX_TOOLWINDOW`，同时退出 Alt+Tab | `SKIP_TASKBAR`，pager 里也不显示 | 退出「窗口」菜单与 ⌘\` 轮换 | 忽略 |
+| `always_on_top` | `WS_EX_TOPMOST` | `_NET_WM_STATE_ABOVE`，隐藏再唤起后补回 | `NSFloatingWindowLevel` | 忽略 |
 
 - **坐标是平台原生的屏幕坐标**，y 都向下（macOS 由框架换算 AppKit 的左下原点）。这类坐标
   多半来自全局钩子、系统光标位置等平台来源，原样传进来即可，不再二次换算。**框架不做钳制**——
@@ -2735,6 +2737,8 @@ Window::new("批注", 240, 120)
   多与 `frameless` 一起用。归属窗口（`owned` / `modal`）本就不占任务栏，不必再设。
 - macOS 没有窗口级的任务栏按钮（Dock 图标是应用级的），`skip_taskbar` 取的是同一意图在这个
   平台上最近的对应。
+- 运行期切换置顶用 `ctx.set_always_on_top(bool)`（控件回调里，作用于本窗口）。把窗口唤到前台
+  不需要另一个方法：`ctx.show_window()` 就是显示并激活，最小化的会先还原。
 
 完整示例见 `examples/window_attrs.rs`（连同不可缩放的无边框窗与高频跨线程消息，都是只有真窗口
 才验证得了的行为）。

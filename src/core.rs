@@ -4058,6 +4058,15 @@ impl EventCtx<'_> {
     pub fn hide_window(&mut self) {
         self.out.window_op = Some(WindowOp::Hide);
     }
+    /// 请求设置 / 取消本窗口置顶（浮在其他应用的普通窗口之上）。建窗时就要置顶用
+    /// [`Window::always_on_top`](crate::app::Window::always_on_top)；各平台落地见
+    /// [`App::always_on_top`](crate::app::App::always_on_top)。
+    ///
+    /// 「唤到前台」不需要另一个方法：[`show_window`](Self::show_window) 就是显示并激活
+    /// （最小化的会还原）。
+    pub fn set_always_on_top(&mut self, on: bool) {
+        self.out.window_op = Some(WindowOp::SetAlwaysOnTop(on));
+    }
 
     /// 弹出轻提示（中性信息）。居中浮层 + 淡入淡出 + 定时自动消失，由宿主接管。
     /// **脱离布局树**——不绑定任何节点，任意控件回调内 `ctx.toast("…")` 即可。

@@ -208,6 +208,17 @@ pub(super) fn apply_window_op(win: &NSWindow, op: WindowOp, mtm: MainThreadMarke
         // 三个入口（托盘点击 / 控件请求 / 全局热键）共用 `show_and_activate`，不再各写一份。
         WindowOp::Show => show_and_activate(win, mtm),
         WindowOp::Hide => win.orderOut(None),
+        WindowOp::SetAlwaysOnTop(on) => win.setLevel(window_level(on)),
+    }
+}
+
+/// 置顶对应的窗口层级：`NSFloatingWindowLevel` 浮在普通应用窗口之上，与 win32
+/// `HWND_TOPMOST`、X11 `_NET_WM_STATE_ABOVE` 同一意图。
+fn window_level(always_on_top: bool) -> objc2_app_kit::NSWindowLevel {
+    if always_on_top {
+        objc2_app_kit::NSFloatingWindowLevel
+    } else {
+        objc2_app_kit::NSNormalWindowLevel
     }
 }
 
@@ -2635,6 +2646,10 @@ fn create_window(
         window.setCollectionBehavior(
             window.collectionBehavior() | NSWindowCollectionBehavior::IgnoresCycle,
         );
+    }
+    // 置顶（`WindowConfig::always_on_top`）。
+    if cfg.always_on_top {
+        window.setLevel(window_level(true));
     }
 
     // 动画帧驱动改为自调度的一次性定时器（见 ContentView::schedule_next_frame）：跟随显示器

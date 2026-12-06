@@ -913,6 +913,10 @@ impl Wl {
             WindowOp::Show => return self.show(key),
             WindowOp::Hide => return self.hide(key),
             WindowOp::Restore if w.role.is_none() => return self.show(key),
+            WindowOp::SetAlwaysOnTop(_) => {
+                log::debug!("Wayland 没有窗口置顶协议，忽略");
+                return;
+            }
             _ => {}
         }
         // 以下都要作用在已显示的窗口上；隐藏着的窗口没有角色，请求无从发出，照常忽略。
@@ -933,7 +937,7 @@ impl Wl {
             // 全屏中只退出全屏（回到进入前的状态，含此前的最大化），与 win32 / macOS 一致。
             WindowOp::Restore if w.state.fullscreen => top.unset_fullscreen(),
             WindowOp::Restore => top.unset_maximized(),
-            WindowOp::Show | WindowOp::Hide => {}
+            WindowOp::Show | WindowOp::Hide | WindowOp::SetAlwaysOnTop(_) => {}
         }
     }
 

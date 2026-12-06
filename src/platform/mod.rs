@@ -817,6 +817,8 @@ pub struct WindowConfig {
     pub position: Option<(i32, i32)>,
     /// 不在任务栏占按钮，各平台落地见 `App::skip_taskbar`。
     pub skip_taskbar: bool,
+    /// 窗口置顶，各平台落地见 `App::always_on_top`。
+    pub always_on_top: bool,
     /// 显示时是否激活窗口，默认 true。Windows 支持，其他平台暂忽略。
     pub activate_on_show: bool,
     /// 无边框窗口自画外框的取色策略，见 [`WindowOutline`]。
@@ -1019,6 +1021,7 @@ impl Default for WindowConfig {
             icon: None,
             position: None,
             skip_taskbar: false,
+            always_on_top: false,
             activate_on_show: true,
             window_outline: WindowOutline::Auto,
             window_corner: WindowCorner::Round,
