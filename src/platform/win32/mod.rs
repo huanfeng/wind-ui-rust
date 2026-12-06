@@ -210,6 +210,23 @@ pub(crate) fn release_shared_device_if_idle() -> bool {
     d2d::release_shared_device()
 }
 
+/// 落地 `event::request_window_op` 排的操作。**调用方须已释放所有借用**（`ShowWindow` /
+/// `SetWindowPos` 会重入，铁律 6）。目标不存在（主窗已关、单例键无窗口）时跳过。
+unsafe fn run_targeted_ops() {
+    for (target, op) in crate::event::take_targeted_ops() {
+        let hwnd = match &target {
+            crate::event::WindowTarget::Main => {
+                let h = MAIN_HWND.with(|c| c.get());
+                (h != 0).then_some(HWND(h as *mut _))
+            }
+            crate::event::WindowTarget::Single(key) => find_single_window(key),
+        };
+        if let Some(hwnd) = hwnd.filter(|h| IsWindow(Some(*h)).as_bool()) {
+            run_window_op(hwnd, Some(op));
+        }
+    }
+}
+
 /// 关掉带这个单例键的窗口（托盘 / 热键回调的 `close_window` 意图）。
 ///
 /// **投递 `WM_CLOSE` 而不是直接 `DestroyWindow`**：前者走的是窗口自己的关闭决策链
@@ -655,6 +672,7 @@ unsafe fn apply_app_effects(repaint: bool) {
         close_single_window(&key);
     }
     open_callback_windows();
+    run_targeted_ops();
     // 跨窗脏标记必须取走，不能只看 `repaint`：`ThemeHandle::set`（主题回调里最常见的
     // 那一句）与任何一次写信号都会立起它，而窗口路径是由 `broadcast_signal_dirty` 消费的
     // ——应用级路径够不着那里。不取走的后果今天只是"残留到下一次任意窗口的
@@ -703,6 +721,7 @@ unsafe fn quit_app() {
     // 关窗请求同样截断。留着不会开出窗口，但会在退出途中对**正在销毁**的窗口投一条
     // `WM_CLOSE`，那是拿随时可能失效的句柄调 OS——与上面那条是同一个理由。
     let _ = crate::event::take_callback_closes();
+    let _ = crate::event::take_targeted_ops();
     let windows = live_windows();
     for h in &windows {
         let _ = DestroyWindow(*h);
@@ -3150,6 +3169,8 @@ unsafe fn apply_window_op(hwnd: HWND) {
     }
     // 开窗请求同点消费（`ctx.open_window` 排队 → 此处落地）。
     open_pending_windows(hwnd);
+    // 按目标的窗口操作（`event::request_window_op`），排在开窗之后。
+    run_targeted_ops();
     // 跨窗口状态：本次分发若写过信号，让其余窗口也重绘一次。
     broadcast_signal_dirty(hwnd);
 }

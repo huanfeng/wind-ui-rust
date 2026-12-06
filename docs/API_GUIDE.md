@@ -1019,6 +1019,11 @@ App::new("查词", 480, 360)
 - **注册可能失败且不报错**：热键是全局独占资源，组合被其他程序占用时系统会拒绝，该热键静默失效，其余热键与应用不受影响——为一个热键冲突让整个应用起不来是不可接受的。
 - 回调拿 `HotkeyCtx`，**只有 `show_window()` / `hide_window()`，拿不到窗口句柄**。这是刻意的：回调在平台层持有窗口状态借用期间执行，直接调 OS 窗口 API 会同步重入消息处理并造成 `&mut` 别名（见 `AGENTS.md` 铁律 6）。窗口操作降级为「意图」由平台层在借用释放后执行。
 - 控件回调里用 `EventCtx::show_window()` / `hide_window()`（与 `request_close()` 不同：隐藏只改可见性，关闭会销毁窗口并结束消息循环）。
+- **操作别的窗口**：上面这些都只作用于回调所在的窗口。迷你条上的按钮要唤出主窗、托盘回调要把某个单例窗置顶，用 `windui::event::request_window_op(target, op)`——`target` 是 `WindowTarget::Main` 或 `WindowTarget::Single(key)`，`op` 是任一 `WindowOp`（`Show` / `Hide` / `Minimize` / `SetAlwaysOnTop(true)` …）。界面线程上的任何回调里都可调，不需要上下文对象；请求在本轮回调收尾时落地，排在同一轮的关窗、开窗之后，目标不存在时静默忽略。手里没有上下文对象时关单例窗用 `windui::event::close_window(key)`（与 `ctx.close_window(key)` 同一条队列）。
+  ```rust
+  use windui::event::{request_window_op, WindowOp, WindowTarget};
+  Element::button("展开").on_click(|_| request_window_op(WindowTarget::Main, WindowOp::Show))
+  ```
 - **一个热键切换显隐**（常驻工具的常见形态：露着就收起、藏着就唤起）读 `WindowState::visible`：
 
   ```rust

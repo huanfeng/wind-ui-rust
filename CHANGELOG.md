@@ -8,6 +8,7 @@
 ### 新增
 
 - **`i18n` feature（默认开）**：`default-features = false` 时关闭多语言，不再链入 TOML 解析、复数规则与译文目录，最小示例省约 142 KiB。关闭后 `t!`/`tr!` 仍可用，key 即文案模板，支持 `{名字}`/`{0}` 占位与 `Signal` 参数；框架自带文案固定为一种语言，默认简体中文，`builtin-en` 换英文。不支持复数与换语言。`examples/i18n.rs` 声明了 `required-features = ["i18n"]`。
+- **操作指定窗口**（issue #39）：`windui::event::request_window_op(WindowTarget, WindowOp)` 对主窗（`WindowTarget::Main`）或单例窗（`WindowTarget::Single(key)`）请求窗口操作，界面线程上的任何回调里都可调，不需要上下文对象——迷你条按钮唤出主窗、托盘回调把某个窗口置顶。另加 `windui::event::close_window(key)`，无上下文时关单例窗（macOS 暂不支持按键关窗，与 `ctx.close_window` 一致）。`WindowOp` / `WindowTarget` / `request_window_op` 进 prelude。`request_window_op` 四个后端均落地（Wayland 上协议不支持的操作照常忽略）。入队即请求一帧，窗口级 `on_interval` 里只排了请求、没写信号时也会及时落地（顺带修复 `ctx.close_window` 在定时器回调里搁到下一次输入的问题）。
 - **窗口置顶**（issue #39）：`App/Window::always_on_top(bool)` 建窗即置顶，`EventCtx::set_always_on_top(bool)` 运行期切换（新增 `WindowOp::SetAlwaysOnTop`）。Windows `WS_EX_TOPMOST` / `HWND_TOPMOST`，X11 `_NET_WM_STATE_ABOVE`，macOS `NSFloatingWindowLevel`；Wayland 无对应协议，忽略。
 
 ### 修复

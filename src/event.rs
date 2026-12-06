@@ -481,6 +481,9 @@ thread_local! {
 /// 排入一个来自全局热键回调的关窗请求（按单例键）。
 pub(crate) fn push_callback_close(key: String) {
     PENDING_CALLBACK_CLOSES.with(|q| q.borrow_mut().push(key));
+    // 踢一帧：队列在帧收尾处消费，而窗口级 `on_interval` 只在「改了东西」时出帧——不写
+    // 信号的回调里排的关窗会搁到下一次用户输入。
+    crate::anim::request_repaint();
 }
 
 /// 取走全部排队的关窗请求。平台层在开窗之前落地它们。
@@ -495,6 +498,57 @@ pub(crate) fn push_callback_close(key: String) {
 /// （"按了一下，窗口没了"）与起因隔得太远，不说一声查不出来。
 pub(crate) fn take_callback_closes() -> Vec<String> {
     PENDING_CALLBACK_CLOSES.with(|q| std::mem::take(&mut *q.borrow_mut()))
+}
+
+/// 关掉带指定单例键（`Window::single`）的窗口，不存在时无操作。走完整关闭决策链。
+///
+/// 与 `EventCtx::close_window` / `TrayCtx::close_window` / `HotkeyCtx::close_window` 同一件事，
+/// 给**手里没有上下文对象**的地方用（`on_update`、信号回调里的辅助函数等）。须在界面线程上
+/// 调用；请求在本轮回调收尾时落地。macOS 暂未实现，调用被忽略。
+pub fn close_window(key: impl Into<String>) {
+    push_callback_close(key.into());
+}
+
+/// [`request_window_op`] 的作用对象。
+#[derive(Debug, Clone, PartialEq, Eq)]
+pub enum WindowTarget {
+    /// 主窗（`App::new` 那一扇）。零窗口常驻模式下没有主窗，请求被忽略。
+    Main,
+    /// 带这个单例键（`Window::single`）的窗口。不存在时请求被忽略。
+    Single(String),
+}
+
+thread_local! {
+    /// 按目标排队的窗口操作，见 [`request_window_op`]。
+    static PENDING_TARGETED_OPS: std::cell::RefCell<Vec<(WindowTarget, WindowOp)>> =
+        const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 对**指定**窗口请求窗口操作：显示并激活、隐藏、最小化、置顶等。
+///
+/// `EventCtx::show_window` 这类方法只作用于回调所在的窗口；迷你条上的按钮要唤出主窗、
+/// 设置窗里要把主窗置顶、托盘回调要隐藏某个单例窗，用这一个入口。界面线程上的任何回调里
+/// 都可调用（控件、托盘、热键、定时器、应用通道、`on_update`），不需要上下文对象。
+///
+/// 只登记意图：请求在本轮回调收尾时按调用顺序落地，排在同一轮的关窗、开窗请求之后
+/// （于是「开一个窗口再把它置顶」在同一个回调里成立）。目标不存在时静默忽略。
+///
+/// 平台：Windows、macOS、Linux（X11 / Wayland；Wayland 上置顶等协议不支持的操作照常忽略）。
+///
+/// ```no_run
+/// use windui::event::{request_window_op, WindowOp, WindowTarget};
+/// // 迷你条上的「展开」按钮：唤出主窗。
+/// request_window_op(WindowTarget::Main, WindowOp::Show);
+/// ```
+pub fn request_window_op(target: WindowTarget, op: WindowOp) {
+    PENDING_TARGETED_OPS.with(|q| q.borrow_mut().push((target, op)));
+    // 踢一帧，理由同 `push_callback_close`。
+    crate::anim::request_repaint();
+}
+
+/// 取走全部按目标排队的窗口操作（平台层在关窗、开窗之后落地）。
+pub(crate) fn take_targeted_ops() -> Vec<(WindowTarget, WindowOp)> {
+    PENDING_TARGETED_OPS.with(|q| std::mem::take(&mut *q.borrow_mut()))
 }
 
 /// 偷看当前排队的开窗请求各自的单例键（**不取走**，无键者留 `None`）。
@@ -1659,6 +1713,37 @@ pub struct ToastRequest {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// 按目标的窗口操作按调用顺序排队、取走即清空（理由同关窗队列）。
+    #[test]
+    fn targeted_ops_queue_in_order_and_drain_once() {
+        let _ = take_targeted_ops();
+        request_window_op(WindowTarget::Main, WindowOp::Show);
+        request_window_op(
+            WindowTarget::Single("mini".into()),
+            WindowOp::SetAlwaysOnTop(true),
+        );
+        assert_eq!(
+            take_targeted_ops(),
+            vec![
+                (WindowTarget::Main, WindowOp::Show),
+                (
+                    WindowTarget::Single("mini".into()),
+                    WindowOp::SetAlwaysOnTop(true)
+                ),
+            ]
+        );
+        assert!(take_targeted_ops().is_empty());
+    }
+
+    /// 无上下文的关窗入口与 `ctx.close_window` 同一条队列。
+    #[test]
+    fn free_close_window_shares_the_close_queue() {
+        let _ = take_callback_closes();
+        close_window("panel");
+        assert_eq!(take_callback_closes(), vec!["panel".to_string()]);
+    }
+
     /// 关窗请求按调用顺序排队、取走即清空。
     ///
     /// 「取走即清空」不是顺带的性质：队列是线程局部的，若取不干净，下一次热键会把上一次

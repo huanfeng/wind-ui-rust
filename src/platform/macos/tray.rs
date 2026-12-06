@@ -78,6 +78,7 @@ pub(crate) fn apply_tray_ops() {
         let _ = crate::event::take_callback_windows();
         // 关窗请求队列同样截断（与 win32 `quit_app` / X11 `quit_all` 一致）
         let _ = crate::event::take_callback_closes();
+        let _ = crate::event::take_targeted_ops();
         NSApplication::sharedApplication(mtm).terminate(None);
     }
 }
@@ -247,6 +248,7 @@ impl TrayTarget {
                     let _ = crate::event::take_callback_windows();
                     // 关窗请求队列同样截断：退出途中不再对正在销毁的窗口发关闭。
                     let _ = crate::event::take_callback_closes();
+                    let _ = crate::event::take_targeted_ops();
                     if let Some(mtm) = MainThreadMarker::new() {
                         NSApplication::sharedApplication(mtm).terminate(None);
                     }
@@ -273,6 +275,8 @@ impl TrayTarget {
                 }
             }
         }
+        // 回调里 `event::request_window_op` 排的操作。借用已释放（只持着 `window` 的引用计数）。
+        super::window::run_targeted_ops();
     }
 
     /// 按当前菜单项数据（含勾选状态）构建并弹出原生菜单。

@@ -6257,6 +6257,30 @@ mod tests {
         assert!(app.on_interval_fired(0), "定时器里换主题应出帧");
     }
 
+    /// 定时器里只排了指定窗口的操作 / 按键关窗：它们不写信号、不经 ctx 的副作用字段，
+    /// 但同样要出帧——队列在帧收尾处消费，不出帧就搁到下一次用户输入。
+    #[test]
+    fn interval_window_requests_request_frame() {
+        let app = App::new("t", 60, 60)
+            .on_interval(Duration::from_millis(120), |_| {
+                crate::event::request_window_op(
+                    crate::event::WindowTarget::Main,
+                    crate::event::WindowOp::Show,
+                )
+            })
+            .on_interval(Duration::from_millis(120), |ctx| ctx.close_window("panel"))
+            .on_interval(Duration::from_millis(120), |_| {
+                crate::event::close_window("panel")
+            })
+            .content(Element::col());
+        let mut app = app.into_handler_for_test();
+        assert!(app.on_interval_fired(0), "request_window_op 应出帧");
+        assert!(app.on_interval_fired(1), "ctx.close_window 应出帧");
+        assert!(app.on_interval_fired(2), "event::close_window 应出帧");
+        let _ = crate::event::take_targeted_ops();
+        let _ = crate::event::take_callback_closes();
+    }
+
     /// 不写信号、只经 ctx 显式失效（`mark_dirty`）同样算"改了东西"。
     #[test]
     fn interval_explicit_mark_dirty_requests_frame() {

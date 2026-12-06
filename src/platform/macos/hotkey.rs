@@ -399,6 +399,7 @@ extern "C" fn hotkey_handler(
     if let Some(op) = op {
         super::window::run_window_op_on_main(op);
     }
+    super::window::run_targeted_ops();
     NO_ERR
 }
 

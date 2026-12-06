@@ -47,10 +47,10 @@ pub mod prelude {
     pub use crate::app::{App, HotkeyHandle, ThemeHandle, Window};
     pub use crate::core::ScrollEdge;
     pub use crate::event::{
-        main_window_state, pointer_mods, window_open, window_state, ContextMenuTrigger,
-        CursorShape, Hotkey, HotkeyCtx, HotkeyOp, ImeField, ImeHints, Key, MenuBarLink, MenuItem,
-        MenuRequest, Mods, Preedit, PreeditSpan, ToastKind, UnderlineStyle, WindowRequest,
-        WindowState,
+        main_window_state, pointer_mods, request_window_op, window_open, window_state,
+        ContextMenuTrigger, CursorShape, Hotkey, HotkeyCtx, HotkeyOp, ImeField, ImeHints, Key,
+        MenuBarLink, MenuItem, MenuRequest, Mods, Preedit, PreeditSpan, ToastKind, UnderlineStyle,
+        WindowOp, WindowRequest, WindowState, WindowTarget,
     };
     pub use crate::geometry::{Color, Corners, Insets, Point, Rect, Size};
     #[cfg(feature = "i18n")]

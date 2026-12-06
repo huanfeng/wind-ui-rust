@@ -153,6 +153,28 @@ pub(super) fn run_window_op_on_main(op: WindowOp) {
     apply_window_op(&win, op, mtm);
 }
 
+/// 落地 `event::request_window_op` 排的操作（排在关窗、开窗之后）。目标不存在时跳过。
+///
+/// **调用方须已释放各类借用**，理由同 [`run_window_op_on_main`]。
+pub(super) fn run_targeted_ops() {
+    let ops = crate::event::take_targeted_ops();
+    if ops.is_empty() {
+        return;
+    }
+    let Some(mtm) = MainThreadMarker::new() else {
+        return;
+    };
+    for (target, op) in ops {
+        let win = match &target {
+            crate::event::WindowTarget::Main => MAIN_WINDOW.with(|w| w.borrow().clone()),
+            crate::event::WindowTarget::Single(key) => find_single_window(key),
+        };
+        if let Some(win) = win {
+            apply_window_op(&win, op, mtm);
+        }
+    }
+}
+
 /// [`crate::event::main_window_state`] 的 macOS 落地：读主窗 NSWindow 的属性
 /// （isZoomed / isMiniaturized / isVisible / styleMask），任何时机成立。
 ///
@@ -2040,6 +2062,7 @@ impl ContentView {
         // 这一步会 `makeKeyAndOrderFront`，进而同步回调本窗的 `windowDidResignKey:`
         // ——那里要借 `ViewState`，两个 `&mut` 并存就是 panic（铁律 6 的 AppKit 版）。
         self.open_child_windows(new_windows);
+        run_targeted_ops();
         self.apply_cursor();
         if close {
             if let Some(win) = self.window() {

@@ -1578,6 +1578,24 @@ impl X11 {
         for item in crate::app::take_callback_windows(&|k| open.iter().any(|o| o == k)) {
             self.realize_callback_window(item, owner);
         }
+        self.run_targeted_ops();
+    }
+
+    /// 落地 `event::request_window_op` 排的操作（排在关窗、开窗之后）。目标不存在时跳过。
+    fn run_targeted_ops(&mut self) {
+        for (target, op) in crate::event::take_targeted_ops() {
+            let id = match &target {
+                crate::event::WindowTarget::Main => Some(self.main),
+                crate::event::WindowTarget::Single(key) => self
+                    .windows
+                    .iter()
+                    .find(|w| w.single.as_deref() == Some(key.as_str()))
+                    .map(|w| w.id),
+            };
+            if let Some(id) = id.filter(|id| self.idx(*id).is_some()) {
+                self.apply_window_op(id, op);
+            }
+        }
     }
 
     /// 按单例键关窗的请求（`EventCtx::close_window` / `HotkeyCtx::close_window` 共用队列），
@@ -1663,6 +1681,7 @@ impl X11 {
     fn quit_all(&mut self) {
         let _ = crate::event::take_callback_windows();
         let _ = crate::event::take_callback_closes();
+        let _ = crate::event::take_targeted_ops();
         let ids: Vec<Window> = self.windows.iter().map(|w| w.id).collect();
         for id in ids {
             self.close_window(id);
@@ -2218,6 +2237,7 @@ impl X11 {
                 }
             }
         }
+        self.run_targeted_ops();
         if close {
             self.close_window(id);
         }

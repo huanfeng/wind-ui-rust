@@ -878,6 +878,23 @@ impl Wl {
         !keys.is_empty()
     }
 
+    /// 落地 `event::request_window_op` 排的操作（排在关窗、开窗之后）。目标不存在时跳过。
+    fn run_targeted_ops(&mut self) {
+        for (target, op) in crate::event::take_targeted_ops() {
+            let key = match &target {
+                crate::event::WindowTarget::Main => Some(self.main),
+                crate::event::WindowTarget::Single(k) => self
+                    .windows
+                    .iter()
+                    .find(|w| w.single.as_deref() == Some(k.as_str()))
+                    .map(|w| w.key),
+            };
+            if let Some(key) = key.filter(|k| self.idx(*k).is_some()) {
+                self.apply_window_op(key, op);
+            }
+        }
+    }
+
     fn request_close(&mut self, key: u32) {
         let Some(i) = self.idx(key) else { return };
         // 模态子窗开着：owner 的关闭不生效（理由同 X11 后端）。
@@ -1511,6 +1528,7 @@ impl Wl {
                 }
             }
         }
+        self.run_targeted_ops();
         // 开了或关了窗：模态子窗的开关会改变文本焦点窗口能否输入，事后补一次对账。
         let windows_changed = close || opened || closed_by_key;
         if close {
