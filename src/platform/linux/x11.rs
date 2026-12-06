@@ -56,6 +56,7 @@ x11rb::atom_manager! {
     pub(super) Atoms: AtomsCookie {
         WM_PROTOCOLS,
         WM_DELETE_WINDOW,
+        WM_TAKE_FOCUS,
         WM_CHANGE_STATE,
         WM_STATE,
         _NET_WM_NAME,
@@ -100,6 +101,8 @@ struct Win {
     frameless: bool,
     resizable: bool,
     single: Option<String>,
+    /// `window_open` 的登记凭据，随本结构体 drop 注销（见 `SingleRegistration`）。
+    _single_reg: Option<super::SingleRegistration>,
     owner: Option<Window>,
     modal: bool,
     /// 用 ARGB 视觉建的（深度 32，可做透明圆角）。
@@ -207,6 +210,24 @@ struct X11 {
     /// 纯修饰键之外是否按过别的键——判「单击 Alt」用不到这里（宿主自己判），
     /// 这里只防止 X 的自动重复把 Alt 按住报成一串按下。
     alt_down: bool,
+    /// 此刻持有键盘焦点的本应用窗口（FocusIn / FocusOut 维护）。点击兜底聚焦据此判断
+    /// 要不要发 `SetInputFocus`，已有焦点时不重复发。
+    focused: Option<Window>,
+}
+
+/// ICCCM `WM_HINTS`：只置 `InputHint`，`input = True`——声明本窗口接受键盘输入。
+///
+/// 不写这个属性时各 WM 自行假定，有的（Muffin / Cinnamon）不把点击当作聚焦，
+/// 导致「点已聚焦窗口的任务栏按钮 = 最小化」失灵。配合 `WM_TAKE_FOCUS` 即 ICCCM
+/// 的 Locally Active 模型（GTK / Qt 同款）。
+const fn wm_hints_input() -> [u32; 9] {
+    const INPUT_HINT: u32 = 1;
+    [INPUT_HINT, 1, 0, 0, 0, 0, 0, 0, 0]
+}
+
+/// 点击时是否要自己补一次 `SetInputFocus`：窗口还没拿到焦点才发。
+fn click_needs_focus(focused: Option<Window>, clicked: Window) -> bool {
+    focused != Some(clicked)
 }
 
 /// 能否连上 X 服务器（连上即断开）。`display` 为 `None` 时按 `DISPLAY` 环境变量。
@@ -383,6 +404,7 @@ impl X11 {
             windows: Vec::new(),
             last_anim_frame: Instant::now(),
             alt_down: false,
+            focused: None,
         };
         x.reload_keymap();
         Some(x)
@@ -481,7 +503,14 @@ impl X11 {
             id,
             a.WM_PROTOCOLS,
             AtomEnum::ATOM,
-            &[a.WM_DELETE_WINDOW],
+            &[a.WM_DELETE_WINDOW, a.WM_TAKE_FOCUS],
+        );
+        let _ = self.conn.change_property32(
+            PropMode::REPLACE,
+            id,
+            AtomEnum::WM_HINTS,
+            AtomEnum::WM_HINTS,
+            &wm_hints_input(),
         );
         // 声明接受 XDND 拖放（文件拖入，见 `dnd.rs`）。
         let _ = self.conn.change_property32(
@@ -579,6 +608,7 @@ impl X11 {
             frameless: cfg.frameless,
             resizable: cfg.resizable,
             single: cfg.single.clone(),
+            _single_reg: super::SingleRegistration::new(cfg.single.as_deref()),
             owner,
             modal: cfg.modal && owner.is_some(),
             argb,
@@ -1218,11 +1248,13 @@ impl X11 {
                 self.on_dnd_data(e.requestor, e.property)
             }
             Event::ClientMessage(e) => {
-                if e.type_ == self.atoms.WM_PROTOCOLS
-                    && e.format == 32
-                    && e.data.as_data32()[0] == self.atoms.WM_DELETE_WINDOW
-                {
-                    self.request_close(e.window);
+                if e.type_ == self.atoms.WM_PROTOCOLS && e.format == 32 {
+                    let [proto, time, ..] = e.data.as_data32();
+                    if proto == self.atoms.WM_DELETE_WINDOW {
+                        self.request_close(e.window);
+                    } else if proto == self.atoms.WM_TAKE_FOCUS {
+                        self.take_focus(e.window, time);
+                    }
                 }
             }
             Event::ButtonPress(e) => {
@@ -1285,6 +1317,7 @@ impl X11 {
             }
             Event::FocusIn(e) => {
                 if e.mode != xproto::NotifyMode::GRAB && e.mode != xproto::NotifyMode::UNGRAB {
+                    self.focused = Some(e.event);
                     if let Some(ime) = &mut self.ime {
                         ime.focus(e.event, true);
                     }
@@ -1293,6 +1326,9 @@ impl X11 {
             }
             Event::FocusOut(e) => {
                 if e.mode != xproto::NotifyMode::GRAB && e.mode != xproto::NotifyMode::UNGRAB {
+                    if self.focused == Some(e.event) {
+                        self.focused = None;
+                    }
                     // 合成到一半切走：放弃合成，免得合成串悬挂在文本框里（对照 macOS
                     // `abort_composition`）。
                     self.abort_composition(e.event);
@@ -1491,6 +1527,21 @@ impl X11 {
 
     /// 托盘 / 热键回调排队的关窗、开窗请求（`HotkeyCtx::open_window` 等）。
     fn run_callback_window_requests(&mut self, owner: Window) {
+        self.run_callback_closes();
+        let open: Vec<String> = self
+            .windows
+            .iter()
+            .filter_map(|w| w.single.clone())
+            .collect();
+        for item in crate::app::take_callback_windows(&|k| open.iter().any(|o| o == k)) {
+            self.realize_callback_window(item, owner);
+        }
+    }
+
+    /// 按单例键关窗的请求（`EventCtx::close_window` / `HotkeyCtx::close_window` 共用队列），
+    /// 走完整关闭决策链。窗口事件路径（`after_event`）与应用级回调路径都要消费它，
+    /// 否则点击回调里排的关闭会一直挂到下一次托盘 / 热键事件才落地。
+    fn run_callback_closes(&mut self) {
         for key in crate::event::take_callback_closes() {
             if let Some(w) = self
                 .windows
@@ -1500,14 +1551,6 @@ impl X11 {
                 let id = w.id;
                 self.request_close(id);
             }
-        }
-        let open: Vec<String> = self
-            .windows
-            .iter()
-            .filter_map(|w| w.single.clone())
-            .collect();
-        for item in crate::app::take_callback_windows(&|k| open.iter().any(|o| o == k)) {
-            self.realize_callback_window(item, owner);
         }
     }
 
@@ -1749,6 +1792,11 @@ impl X11 {
     fn on_button(&mut self, e: xproto::ButtonPressEvent, press: bool) {
         let id = e.event;
         let Some(i) = self.idx(id) else { return };
+        // 点击兜底聚焦（左 / 中 / 右键按下）：有的 WM 不替客户端设焦点，点了窗口键盘输入
+        // 仍落在别处。滚轮（4..=7）不算点击。被模态挡住时下面会把模态子窗带到前面。
+        if press && (1..=3).contains(&e.detail) && click_needs_focus(self.focused, id) {
+            self.take_focus(id, e.time);
+        }
         if let Some(m) = self.blocked_by_modal(id) {
             if press {
                 self.show(m);
@@ -1957,6 +2005,19 @@ impl X11 {
         self.after_event(id);
     }
 
+    /// 把键盘焦点交给本应用的窗口：WM 的 `WM_TAKE_FOCUS` 与点击兜底共用。被模态子窗挡住
+    /// 时交给模态子窗。`time` 是触发它的事件时间戳，X 服务器据此丢弃过期的焦点请求，
+    /// 不会抢回用户已切走的焦点。
+    fn take_focus(&mut self, id: Window, time: u32) {
+        if self.idx(id).is_none() {
+            return;
+        }
+        let target = self.blocked_by_modal(id).unwrap_or(id);
+        let _ = self
+            .conn
+            .set_input_focus(xproto::InputFocus::PARENT, target, time);
+    }
+
     fn activated(&mut self, id: Window, active: bool) {
         let Some(i) = self.idx(id) else { return };
         let w = &mut self.windows[i];
@@ -2091,6 +2152,8 @@ impl X11 {
                 self.windows[i].needs_paint = true;
             }
         }
+        // 先关后开，与 win32 `apply_window_op` 同序：回调里「关 A 开 B」不会让 B 挂到 A 上。
+        self.run_callback_closes();
         for item in new_windows {
             match item {
                 NewWindow::Focus(key) => {
@@ -2104,7 +2167,10 @@ impl X11 {
                     }
                 }
                 NewWindow::Create(cfg, handler) => {
-                    let owner = (cfg.owned || cfg.modal).then_some(id);
+                    // 本窗可能刚被上面的关闭请求关掉：此时新窗不挂主人。
+                    let owner = (cfg.owned || cfg.modal)
+                        .then_some(id)
+                        .filter(|o| self.idx(*o).is_some());
                     let nid = self.create_window(&cfg, handler, owner);
                     self.show(nid);
                 }
@@ -2355,6 +2421,21 @@ fn wm_class() -> (String, String) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    /// WM_HINTS 布局是 ICCCM 定死的 9 个 CARD32：flags 在 0 号位、input 在 1 号位。
+    #[test]
+    fn wm_hints_declare_input_true() {
+        let h = wm_hints_input();
+        assert_eq!(h[0] & 1, 1, "须置 InputHint 标志");
+        assert_eq!(h[1], 1, "input = True");
+    }
+
+    #[test]
+    fn click_takes_focus_only_when_window_lacks_it() {
+        assert!(click_needs_focus(None, 7));
+        assert!(click_needs_focus(Some(3), 7));
+        assert!(!click_needs_focus(Some(7), 7));
+    }
 
     /// 字形表靠下标对位，插一档就整体错位且编译不报错：逐形状锁住 X11 cursorfont.h 的字形号。
     #[test]

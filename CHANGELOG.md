@@ -9,6 +9,13 @@
 
 - **`i18n` feature（默认开）**：`default-features = false` 时关闭多语言，不再链入 TOML 解析、复数规则与译文目录，最小示例省约 142 KiB。关闭后 `t!`/`tr!` 仍可用，key 即文案模板，支持 `{名字}`/`{0}` 占位与 `Signal` 参数；框架自带文案固定为一种语言，默认简体中文，`builtin-en` 换英文。不支持复数与换语言。`examples/i18n.rs` 声明了 `required-features = ["i18n"]`。
 
+### 修复
+
+- **Linux：`window_open(key)` 恒返回 `false`**（issue #39）：X11 / Wayland 后端补上单例窗口登记表，开关式面板（开着就关、关着就开）不再退化成只能开。
+- **Linux：控件回调里的 `ctx.close_window(key)` 不生效**（issue #39）：窗口事件路径此前不消费按键关窗队列，请求要挂到下一次托盘 / 热键事件才落地；现在与 Windows 同序「先关后开」（同一回调里关 A 开 B；对同一个键既关又开仍不支持，见 `window_open` 文档）。
+- **Linux：托盘 `TrayHandle::set_visible` 与 `Tray::initially_hidden` 无效**（issue #39）：隐藏改为释放托盘项的总线服务名（托盘宿主随之移除图标），显示时重新占名并登记；隐藏启动不占名。
+- **X11：点击窗口不聚焦**（issue #39）：建窗写 `WM_HINTS`（input = True）并声明、处理 `WM_TAKE_FOCUS`；点击（左 / 中 / 右键）时若窗口尚无焦点，按事件时间戳补一次 `SetInputFocus`。修复 Cinnamon / Muffin 下「点已聚焦窗口的任务栏按钮 = 最小化」失灵。
+
 ## [0.39.1] - 2026-12-01
 
 ### 修复

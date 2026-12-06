@@ -465,6 +465,8 @@ enum SniCmd {
     LayoutUpdated(u32),
     /// Watcher 在场（启动时已在，或新上线 / 换了主人）：（重新）登记。由监视线程发出。
     RegisterWithWatcher,
+    /// 运行期显隐（`TrayHandle::set_visible`）。见 [`tray_thread`] 里的处理。
+    SetVisible(bool),
     /// 托盘被丢掉：专职线程退出。
     Stop,
 }
@@ -543,7 +545,8 @@ impl TrayHost {
             std::process::id(),
             SEQ.fetch_add(1, Ordering::Relaxed)
         );
-        let link = match spawn_tray_threads(bus, &shared, &service) {
+        let visible = !tray.initially_hidden;
+        let link = match spawn_tray_threads(bus, &shared, &service, visible) {
             Ok(l) => Some(l),
             Err(e) => {
                 eprintln!("[windui] 托盘线程创建失败，不显示托盘图标：{e}");
@@ -625,10 +628,10 @@ impl TrayHost {
                 }
                 self.signal(SniCmd::NewIcon);
             }
-            // SNI 规范无标准「隐藏但保留宿主」语义（Status 只有 Active/Passive/
-            // NeedsAttention，且 Passive 仍占位）。Windows 侧走 NIS_HIDDEN 真正
-            // 移除槽位；Linux 这里暂为 no-op，保持穷举。
-            TrayOp::SetVisible(_) => {}
+            // SNI 没有「隐藏」状态（Status 的 Passive 仍可能占位），故隐藏 = 释放服务名，
+            // Watcher 据 NameOwnerChanged 移除图标；显示 = 重新占名并登记。对齐 win32
+            // 的 NIM_DELETE / NIM_ADD。
+            TrayOp::SetVisible(v) => self.signal(SniCmd::SetVisible(v)),
             // 退出由 x11 事件循环按 `split_at_quit` 处理，不会交到托盘宿主。
             TrayOp::Quit => {}
         }
@@ -659,13 +662,18 @@ impl TrayHost {
 }
 
 /// 起专职线程（连总线、挂接口、占名、发信号、向 Watcher 登记）与监视线程（盯 Watcher 上下线）。
-fn spawn_tray_threads(bus: &Bus, shared: &Arc<Shared>, service: &str) -> std::io::Result<SniLink> {
+fn spawn_tray_threads(
+    bus: &Bus,
+    shared: &Arc<Shared>,
+    service: &str,
+    visible: bool,
+) -> std::io::Result<SniLink> {
     let (tx, rx) = channel::<SniCmd>();
     let watch = Arc::new(Mutex::new(WatchSlot::default()));
     let (b, sh, svc) = (bus.clone(), shared.clone(), service.to_string());
     let tray_handle = std::thread::Builder::new()
         .name("windui-tray".into())
-        .spawn(move || tray_thread(b, sh, svc, rx))?;
+        .spawn(move || tray_thread(b, sh, svc, rx, visible))?;
     let (b, sh, tx2, w) = (bus.clone(), shared.clone(), tx.clone(), watch.clone());
     let watch_handle = std::thread::Builder::new()
         .name("windui-tray-watch".into())
@@ -689,7 +697,16 @@ fn spawn_tray_threads(bus: &Bus, shared: &Arc<Shared>, service: &str) -> std::io
 }
 
 /// 专职线程主体：对别的进程的同步调用都放在这条线程上，UI 线程不为它们停顿。
-fn tray_thread(bus: Bus, shared: Arc<Shared>, service: String, rx: Receiver<SniCmd>) {
+///
+/// `visible` 为假时不占服务名：Watcher 认的是服务名的主人，不占名它就看不到本托盘项，
+/// 登记请求也一并跳过（Watcher 上线 / 重启时监视线程照发，这里按当前显隐决定理不理）。
+fn tray_thread(
+    bus: Bus,
+    shared: Arc<Shared>,
+    service: String,
+    rx: Receiver<SniCmd>,
+    mut visible: bool,
+) {
     let conn = match bus.connect() {
         Ok(c) => c,
         Err(e) => {
@@ -706,25 +723,48 @@ fn tray_thread(bus: Bus, shared: Arc<Shared>, service: String, rx: Receiver<SniC
             },
         )?;
         os.at(MENU_PATH, Menu { shared })?;
-        conn.request_name(service.as_str())
+        if visible {
+            conn.request_name(service.as_str())?;
+        }
+        Ok(())
     })();
     if let Err(e) = setup {
         eprintln!("[windui] 托盘接口挂接失败，不显示托盘图标：{e}");
         return;
     }
     // 阻塞等请求；收到 `Stop`（托盘被丢掉）或发送端全没了就退出。
+    let register = |conn: &Connection| {
+        conn.call_method(
+            Some(WATCHER_NAME),
+            WATCHER_PATH,
+            Some(WATCHER_NAME),
+            "RegisterStatusNotifierItem",
+            &(service.as_str(),),
+        )
+        .map(|_| ())
+    };
     while let Ok(cmd) = rx.recv() {
         let r = match cmd {
             SniCmd::Stop => break,
-            SniCmd::RegisterWithWatcher => conn
-                .call_method(
-                    Some(WATCHER_NAME),
-                    WATCHER_PATH,
-                    Some(WATCHER_NAME),
-                    "RegisterStatusNotifierItem",
-                    &(service.as_str(),),
-                )
-                .map(|_| ()),
+            SniCmd::RegisterWithWatcher if !visible => Ok(()),
+            SniCmd::RegisterWithWatcher => register(&conn),
+            SniCmd::SetVisible(v) if v == visible => Ok(()),
+            SniCmd::SetVisible(false) => {
+                visible = false;
+                conn.release_name(service.as_str()).map(|_| ())
+            }
+            SniCmd::SetVisible(true) => {
+                visible = true;
+                // Watcher 不在场时登记必然失败：图标等它上线时由监视线程触发登记，
+                // 这里不报警告。
+                conn.request_name(service.as_str()).map(|_| {
+                    if watcher_present(&conn) {
+                        if let Err(e) = register(&conn) {
+                            log::warn!("托盘 D-Bus 调用失败：{e}");
+                        }
+                    }
+                })
+            }
             SniCmd::NewToolTip => emit(
                 &conn,
                 ITEM_PATH,
@@ -1248,6 +1288,59 @@ mod tests {
             seen.borrow().last() == Some(&true)
         }));
         assert_eq!(*seen.borrow(), vec![true, false, true]);
+    }
+
+    /// 托盘项的服务名此刻有没有主人（Watcher 据 NameOwnerChanged 判定托盘项去留）。
+    fn name_owned(bus: &Bus, svc: &str) -> bool {
+        let c = bus.connect().unwrap();
+        let name: zbus::names::BusName = svc.try_into().unwrap();
+        DBusProxy::new(&c).unwrap().name_has_owner(name).unwrap()
+    }
+
+    /// 运行期隐藏 = 释放服务名（Watcher 随之移除图标）；再显示 = 重新占名并重新登记。
+    /// 重复同向请求是空操作，不重复登记。
+    #[test]
+    fn set_visible_releases_and_reclaims_service_name() {
+        let pb = private_bus_or_skip!();
+        let (_w, reg) = start_watcher(&pb.bus());
+        let mut host = TrayHost::install(Tray::new(), &pb.bus());
+        let svc = host.service_name().to_string();
+        assert!(wait_for(|| reg.lock().unwrap().contains(&svc)));
+        assert!(name_owned(&pb.bus(), &svc));
+
+        host.apply_op(TrayOp::SetVisible(false));
+        assert!(
+            wait_for(|| !name_owned(&pb.bus(), &svc)),
+            "隐藏应释放服务名"
+        );
+
+        reg.lock().unwrap().clear();
+        host.apply_op(TrayOp::SetVisible(true));
+        assert!(wait_for(|| name_owned(&pb.bus(), &svc)), "显示应重新占名");
+        assert!(
+            wait_for(|| reg.lock().unwrap().contains(&svc)),
+            "显示应重新向 Watcher 登记"
+        );
+
+        host.apply_op(TrayOp::SetVisible(true));
+        std::thread::sleep(Duration::from_millis(200));
+        assert_eq!(reg.lock().unwrap().len(), 1, "重复显示不应重复登记");
+    }
+
+    /// `Tray::initially_hidden(true)`：启动不占名、不登记（Watcher 在场也一样），
+    /// 显示后才出现。
+    #[test]
+    fn initially_hidden_tray_registers_only_after_shown() {
+        let pb = private_bus_or_skip!();
+        let (_w, reg) = start_watcher(&pb.bus());
+        let mut host = TrayHost::install(Tray::new().initially_hidden(true), &pb.bus());
+        let svc = host.service_name().to_string();
+        std::thread::sleep(Duration::from_millis(300));
+        assert!(reg.lock().unwrap().is_empty(), "隐藏启动不应登记");
+        assert!(!name_owned(&pb.bus(), &svc), "隐藏启动不应占名");
+
+        host.apply_op(TrayOp::SetVisible(true));
+        assert!(wait_for(|| reg.lock().unwrap().contains(&svc)));
     }
 
     /// Watcher 保持在线、不产生任何 NameOwnerChanged 时，释放托盘也要让两条线程退出。

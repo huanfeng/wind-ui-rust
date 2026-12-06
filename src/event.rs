@@ -203,8 +203,8 @@ pub(crate) fn set_window_state(st: WindowState) {
 ///
 /// # 平台
 ///
-/// **仅 Windows。** macOS 的窗口登记表尚未接上常驻模式，那里恒返回 `false`
-/// ——与 `run_resident` 在该平台的现状一致（它在那里直接返回，不建任何窗口）。
+/// **Windows / Linux（X11 与 Wayland 后端）。** macOS 的窗口登记表尚未接上常驻模式，
+/// 那里恒返回 `false`——与 `run_resident` 在该平台的现状一致（它在那里直接返回，不建任何窗口）。
 pub fn window_open(key: &str) -> bool {
     crate::platform::single_window_open(key)
 }

@@ -269,15 +269,74 @@ pub fn drag_files_with(
     dnd_source::drag_files_with(paths, allow_move, before_drop)
 }
 
-/// 见 `win32::single_window_open`。Linux 的窗口登记表还没接常驻模式，恒为 `false`
-/// （取值理由同 macOS 侧）。
-pub(crate) fn single_window_open(_key: &str) -> bool {
-    false
+thread_local! {
+    /// 本线程上仍存活的单例窗口键（`Window::single`），见 [`SingleRegistration`]。
+    /// 用多重集（`Vec`）而非集合：同键并存本不该发生，但真发生了也要等最后一个关掉才算关。
+    static OPEN_SINGLES: std::cell::RefCell<Vec<String>> = const { std::cell::RefCell::new(Vec::new()) };
+}
+
+/// 单例窗口键的登记凭据：建窗时取得、随窗口结构体一起 drop 时注销。
+///
+/// 用 RAII 而不是在 `close_window` 里显式注销：X11 / Wayland 后端的窗口表各有删除路径，
+/// 后端整体析构（退出、出错返回）时窗口也不一定逐个走关闭——凭据挂在窗口结构体上，
+/// 窗口不在了键就一定不在，不会留下「占着键的鬼窗口」让 `window_open` 永远答 true。
+pub(super) struct SingleRegistration(String);
+
+impl SingleRegistration {
+    /// 无单例键的窗口不登记，返回 `None`。
+    pub(super) fn new(key: Option<&str>) -> Option<Self> {
+        let key = key?.to_owned();
+        OPEN_SINGLES.with(|s| s.borrow_mut().push(key.clone()));
+        Some(Self(key))
+    }
+}
+
+impl Drop for SingleRegistration {
+    fn drop(&mut self) {
+        OPEN_SINGLES.with(|s| {
+            let mut s = s.borrow_mut();
+            if let Some(i) = s.iter().position(|k| *k == self.0) {
+                s.swap_remove(i);
+            }
+        });
+    }
+}
+
+/// 见 `win32::single_window_open`：带这个单例键的窗口当前是否开着（隐藏也算开着）。
+/// 读的是线程局部登记表，不借后端，任何时机都可调。
+pub(crate) fn single_window_open(key: &str) -> bool {
+    OPEN_SINGLES.with(|s| s.borrow().iter().any(|k| k == key))
 }
 
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn single_registration_tracks_window_lifetime() {
+        assert!(!single_window_open("reg-a"));
+        let a = SingleRegistration::new(Some("reg-a"));
+        assert!(a.is_some());
+        assert!(single_window_open("reg-a"));
+        assert!(!single_window_open("reg-b"));
+        drop(a);
+        assert!(!single_window_open("reg-a"));
+    }
+
+    #[test]
+    fn single_registration_skips_unkeyed_windows() {
+        assert!(SingleRegistration::new(None).is_none());
+    }
+
+    #[test]
+    fn single_registration_duplicate_key_stays_open_until_last_drop() {
+        let a = SingleRegistration::new(Some("reg-dup"));
+        let b = SingleRegistration::new(Some("reg-dup"));
+        drop(a);
+        assert!(single_window_open("reg-dup"));
+        drop(b);
+        assert!(!single_window_open("reg-dup"));
+    }
 
     /// 在「没有 DISPLAY」的环境里跑 `f`，跑完还原。环境变量是进程级的，测试并行，故串行加锁。
     fn without_display<R>(f: impl FnOnce() -> R) -> R {

@@ -523,7 +523,8 @@ impl Tray {
     /// 不会在通知区露出，也没有「先 ADD 再补发隐藏」的竞态。初始隐藏态会被记住，
     /// shell 重启按**当前**显隐恢复。运行期要显示时调 [`TrayHandle::set_visible`]（传 `true`）。
     ///
-    /// macOS / Linux 目前忽略此配置。默认 `false`（登记即显示），不影响既有调用方。
+    /// Linux 上隐藏启动即不占托盘项的总线服务名、不向托盘宿主登记；macOS 目前忽略此配置。
+    /// 默认 `false`（登记即显示），不影响既有调用方。
     pub fn initially_hidden(mut self, hidden: bool) -> Self {
         self.initially_hidden = hidden;
         self
