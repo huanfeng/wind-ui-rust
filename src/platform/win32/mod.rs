@@ -1531,7 +1531,7 @@ unsafe fn create_window(
     let popup = cfg.frameless && !cfg.resizable;
     if popup {
         let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
-        SetWindowLongPtrW(hwnd, GWL_STYLE, (style | WS_POPUP.0) as isize);
+        SetWindowLongPtrW(hwnd, GWL_STYLE, (style | WS_POPUP.0) as _);
     }
     // 实际 DPI 与系统估算不一致时，按真实 scale 校正窗口物理尺寸（在显示前，无 state 借用）。
     if (scale - init_scale).abs() > 0.01 || popup {
