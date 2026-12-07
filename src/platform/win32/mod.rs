@@ -1519,8 +1519,22 @@ unsafe fn create_window(
     // 用实际窗口 DPI 设置内容缩放（可能与系统 DPI 不同，如多显示器）。
     let dpi = GetDpiForWindow(hwnd);
     let scale = if dpi == 0 { 1.0 } else { dpi as f32 / 96.0 };
+    // 不可缩放的无边框窗补上 `WS_POPUP` 位：overlapped 窗口与带 `WS_THICKFRAME` 的窗口都受
+    // 系统最小尺寸 `SM_CXMIN` / `SM_CYMIN` 钳制（100% 下约 36 高，随 DPI 放大），且
+    // `WM_GETMINMAXINFO` 压不下去——30 高的无边框条会被撑高。弹出式且无粗边框时没有这道
+    // 下限。`WS_CAPTION` 刻意留着：去掉它 DWM 只给弹出菜单那种窄浅阴影（Win11 实测），
+    // 留着则阴影与普通无边框窗逐像素一致；标题栏本就被 `WM_NCCALCSIZE` 消掉，不显示。
+    // 可缩放的无边框窗必须保留 `WS_THICKFRAME`（拖边缩放、Aero 吸附），这道下限绕不开。
+    //
+    // 建窗**之后**才补：`CW_USEDEFAULT` 只对 overlapped 窗口生效，弹出式建窗会落到 (0,0)，
+    // 丢掉系统默认摆放。建窗时的尺寸已被钳过，所以下面要按目标尺寸再设一次。
+    let popup = cfg.frameless && !cfg.resizable;
+    if popup {
+        let style = GetWindowLongPtrW(hwnd, GWL_STYLE) as u32;
+        SetWindowLongPtrW(hwnd, GWL_STYLE, (style | WS_POPUP.0) as isize);
+    }
     // 实际 DPI 与系统估算不一致时，按真实 scale 校正窗口物理尺寸（在显示前，无 state 借用）。
-    if (scale - init_scale).abs() > 0.01 {
+    if (scale - init_scale).abs() > 0.01 || popup {
         let (w, h) =
             frame_size_for_client(cfg.width, cfg.height, scale, dpi, cfg.frameless, ex_style);
         let _ = SetWindowPos(
@@ -1694,8 +1708,8 @@ unsafe fn create_window(
         let _ = DwmExtendFrameIntoClientArea(hwnd, &margins);
         // 圆角：显式声明，与 Win11 系统其余窗口一致。
         //
-        // 不依赖 DWM 默认策略：本窗口保留着 WS_OVERLAPPEDWINDOW 样式位（非客户区是靠
-        // WM_NCCALCSIZE 消掉的，不是换成 WS_POPUP），这类窗口在 Win11 上**通常**默认
+        // 不依赖 DWM 默认策略：本窗口保留着标题栏样式位（非客户区是靠 WM_NCCALCSIZE
+        // 消掉的；不可缩放的还加了 WS_POPUP，见建窗处），这类窗口在 Win11 上**通常**默认
         // 就是圆角——但自定义 NCCALCSIZE 之后该默认是否仍成立并无明确保证，显式声明
         // 比赌默认行为可靠。
         //

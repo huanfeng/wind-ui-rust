@@ -18,6 +18,7 @@
 - **Linux：控件回调里的 `ctx.close_window(key)` 不生效**（issue #39）：窗口事件路径此前不消费按键关窗队列，请求要挂到下一次托盘 / 热键事件才落地；现在与 Windows 同序「先关后开」（同一回调里关 A 开 B；对同一个键既关又开仍不支持，见 `window_open` 文档）。
 - **Linux：托盘 `TrayHandle::set_visible` 与 `Tray::initially_hidden` 无效**（issue #39）：隐藏改为释放托盘项的总线服务名（托盘宿主随之移除图标），显示时重新占名并登记；隐藏启动不占名。
 - **X11：点击窗口不聚焦**（issue #39）：建窗写 `WM_HINTS`（input = True）并声明、处理 `WM_TAKE_FOCUS`；点击（左 / 中 / 右键）时若窗口尚无焦点，按事件时间戳补一次 `SetInputFocus`。修复 Cinnamon / Muffin 下「点已聚焦窗口的任务栏按钮 = 最小化」失灵。
+- **Windows：矮的无边框窗被撑高**（issue #39）：系统对普通窗口与可缩放窗口有最小尺寸（100% 缩放下约 36 高），`WM_GETMINMAXINFO` 压不下去，30 高的无边框条被撑到约 36。不可缩放的无边框窗现在加上 `WS_POPUP` 样式位，不再受这道下限约束；阴影、圆角、最小化不变。可缩放的无边框窗仍受系统下限约束，要更矮须 `.resizable(false)`。
 
 ## [0.39.1] - 2026-12-01
 

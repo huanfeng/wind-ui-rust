@@ -2110,6 +2110,9 @@ impl App {
     /// 无标题栏窗口（自定义标题栏）：去掉系统标题栏，客户区铺满整窗，
     /// 保留 Aero 吸附/阴影/缩放。用 `Element::window_drag()` 标记拖动区、
     /// `Element::window_button(...)` 放最小化/最大化/关闭按钮。
+    ///
+    /// Windows 上**可缩放**的窗口有系统最小尺寸（`SM_CXMIN` / `SM_CYMIN`，100% 缩放下约
+    /// 36 高），比它矮的无边框条（如 30 高的工具条）须同时 `.resizable(false)`，否则会被撑高。
     pub fn frameless(mut self) -> Self {
         self.cfg.frameless = true;
         self

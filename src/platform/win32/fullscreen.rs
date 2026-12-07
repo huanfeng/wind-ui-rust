@@ -100,8 +100,8 @@ unsafe fn enter(hwnd: HWND) {
     if IsZoomed(hwnd).as_bool() {
         let _ = ShowWindow(hwnd, SW_RESTORE);
     }
-    // 无边框窗口也保留着 `WS_OVERLAPPEDWINDOW` 位（非客户区靠 `WM_NCCALCSIZE` 消掉），
-    // 同样走这条剥除。
+    // 无边框窗口也保留着 `WS_OVERLAPPEDWINDOW` 里的位（非客户区靠 `WM_NCCALCSIZE` 消掉；
+    // 不可缩放的另有 `WS_POPUP`，下面照样置上），同样走这条剥除。
     let fullscreen_style = (GetWindowLongPtrW(hwnd, GWL_STYLE) as isize
         & !(WS_OVERLAPPEDWINDOW.0 as isize))
         | WS_POPUP.0 as isize;
