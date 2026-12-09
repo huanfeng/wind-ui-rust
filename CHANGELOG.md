@@ -7,6 +7,8 @@
 
 ### 新增
 
+- **标签条放不下时可滚动（`TabOverflow`，默认 `Scroll`）**：先收内边距，仍放不下时右端出现「上一个 / 下一个」按钮（按一项翻页、滚到头的一侧置灰），竖向 / 横向滚轮都能横滚（滚到头冒泡给外层），选中项变化时自动滚进视野。标签文字始终完整，不再为长文案（如俄语）被收成图标。原来的收起行为保留为 `TabOverflow::Collapse`，用 `Element::tabs*(..).tab_overflow(TabOverflow::Collapse)` 或 `TabBar::overflow` 选择。**行为变化**：此前放不下时默认收起图标，现在默认滚动。
+
 - **`i18n` feature（默认开）**：`default-features = false` 时关闭多语言，不再链入 TOML 解析、复数规则与译文目录，最小示例省约 142 KiB。关闭后 `t!`/`tr!` 仍可用，key 即文案模板，支持 `{名字}`/`{0}` 占位与 `Signal` 参数；框架自带文案固定为一种语言，默认简体中文，`builtin-en` 换英文。不支持复数与换语言。`examples/i18n.rs` 声明了 `required-features = ["i18n"]`。
 - **显示器枚举与窗口位置读回**（issue #39）：`windui::event::monitors()` 列出每块显示器的整屏矩形、工作区（扣掉任务栏 / 菜单栏 / Dock）、缩放与是否主屏；`windui::event::window_rect(WindowTarget)` 读回窗口外框的屏幕矩形。坐标口径与 `App/Window::position` 相同，读出值能原样传回。Windows / X11（RandR 1.5，`x11rb` 新开 `randr` feature）/ macOS 已实现；Wayland 协议不暴露屏幕坐标，分别返回空列表与 `None`。
 - **操作指定窗口**（issue #39）：`windui::event::request_window_op(WindowTarget, WindowOp)` 对主窗（`WindowTarget::Main`）或单例窗（`WindowTarget::Single(key)`）请求窗口操作，界面线程上的任何回调里都可调，不需要上下文对象——迷你条按钮唤出主窗、托盘回调把某个窗口置顶。另加 `windui::event::close_window(key)`，无上下文时关单例窗（macOS 暂不支持按键关窗，与 `ctx.close_window` 一致）。`WindowOp` / `WindowTarget` / `request_window_op` 进 prelude。`request_window_op` 四个后端均落地（Wayland 上协议不支持的操作照常忽略）。入队即请求一帧，窗口级 `on_interval` 里只排了请求、没写信号时也会及时落地（顺带修复 `ctx.close_window` 在定时器回调里搁到下一次输入的问题）。

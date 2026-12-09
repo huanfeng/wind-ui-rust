@@ -21,6 +21,10 @@ const TAB_ICON_GAP: i32 = 8;
 const TAB_PAD_X: i32 = 16;
 /// 标签过多、整条放不下时内边距的收缩下限。
 const TAB_PAD_MIN: i32 = 8;
+/// 滚动模式下右端翻页按钮（‹ ›）各自的宽度。
+const TAB_ARROW_W: i32 = 28;
+/// 滚轮每格横滚的像素（与滚动容器一致）。
+const TAB_WHEEL_PX: i32 = 48;
 
 /// 可嵌入任意控件的垂直滚动条辅助器（非独立 Widget）。
 /// 封装绘制样式与拖动状态，由宿主控件在 `paint` / `on_event` 中调用。
@@ -926,6 +930,40 @@ pub enum TabStyle {
     Pill,
 }
 
+/// 标签条放不下时的处理方式。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+pub enum TabOverflow {
+    /// 横向滚动（默认）：先收内边距，仍放不下时右端出现「上一个 / 下一个」按钮，
+    /// 滚轮（竖向或横向）也能滚；选中项变化时自动滚进视野。标签文字始终完整。
+    #[default]
+    Scroll,
+    /// 收起文字：内边距收到下限仍放不下、且每项都有图标时，从右往左把未选中项收成
+    /// 只剩图标（悬停看全文）。没有图标的标签条不收，维持溢出。
+    Collapse,
+}
+
+/// 滚动模式下右端的两个翻页按钮。
+#[derive(Clone, Copy, PartialEq, Eq, Debug)]
+enum TabArrow {
+    Prev,
+    Next,
+}
+
+/// 一帧的横向排布：视口宽（标签可见区）、内容总宽、是否出现翻页按钮。
+/// 坐标都相对条左缘。
+#[derive(Clone, Copy, PartialEq, Eq, Debug, Default)]
+struct TabGeom {
+    view_w: i32,
+    content_w: i32,
+    arrows: bool,
+}
+
+impl TabGeom {
+    fn max_scroll(&self) -> i32 {
+        (self.content_w - self.view_w).max(0)
+    }
+}
+
 /// 标签条：**整条**是一个自绘控件，而非每个标签一个节点。
 ///
 /// 之所以合并成一个控件：滑动指示条需要跨标签的布局信息（从哪滑到哪），独立子节点
@@ -956,11 +994,27 @@ pub struct TabBar {
     /// paint 跑，于是首次 paint 之前到达的指针事件也有布局可查，不会被整条吞掉。
     ///
     /// 取舍：measure 只能按自然内边距（`TAB_PAD_X`）摊，而 paint 会在整条放不下时
-    /// 收缩内边距（见 [`Self::shrink_pad`]）。因此**溢出场景**下首帧前的命中可能有
-    /// 几个像素偏移，paint 一跑就以真实内边距覆盖、自校正。不溢出时二者完全一致。
+    /// 收缩内边距（见 [`Self::shrink_pad`]）、或改为滚动并让出按钮区（[`TabOverflow::Scroll`]）。
+    /// 因此**溢出场景**下首帧前的命中可能有偏移，paint 一跑就以真实布局覆盖、自校正。
+    /// 不溢出时二者完全一致。
     layout: RefCell<Vec<(i32, i32)>>,
     /// 上一帧哪些项收起了文字（见 [`Self::collapse`]）：收起的标签悬停时用 tooltip 补全文。
     collapsed: RefCell<Vec<bool>>,
+    /// 放不下时的处理方式。
+    overflow: TabOverflow,
+    /// 上一帧的排布（`on_event` 据此分辨按钮区与标签区）。
+    geom: Cell<TabGeom>,
+    /// 滚动目标（内容左缘被卷过去的像素）；绘制时钳到合法范围。
+    scroll_to: Cell<i32>,
+    /// 滚动位置补间：按钮翻页与选中项自动进视野时滑过去，滚轮则即时到位。
+    scroll_anim: Cell<Transition<f32>>,
+    /// 上一帧的选中项。选中**变了**才把它滚进视野——每帧都拽的话，用户用滚轮滚开
+    /// 去看别的标签，下一帧又被拽回来。
+    seen_sel: Cell<Option<usize>>,
+    /// 悬停在哪个翻页按钮上。
+    arrow_hover: Option<TabArrow>,
+    /// 滚轮亚格零头（触控板连续量）。
+    wheel: crate::event::WheelCarry,
 }
 
 /// 单个标签的度量：`(内容宽, 整宽, 文字高)`。内容宽即指示条宽度。
@@ -982,7 +1036,159 @@ impl TabBar {
             primed: Cell::new(false),
             layout: RefCell::new(Vec::new()),
             collapsed: RefCell::new(Vec::new()),
+            overflow: TabOverflow::default(),
+            geom: Cell::new(TabGeom::default()),
+            scroll_to: Cell::new(0),
+            scroll_anim: Cell::new(Transition::new(0.0).movement()),
+            seen_sel: Cell::new(None),
+            arrow_hover: None,
+            wheel: crate::event::WheelCarry::default(),
         }
+    }
+
+    /// 放不下时的处理方式（默认 [`TabOverflow::Scroll`]）。
+    pub fn overflow(mut self, mode: TabOverflow) -> Self {
+        self.overflow = mode;
+        self
+    }
+
+    /// 就地改放不下时的处理方式（`Element::tab_overflow` 用）。
+    pub(crate) fn set_overflow(&mut self, mode: TabOverflow) {
+        self.overflow = mode;
+    }
+
+    /// 滚动模式的排布：最小内边距下放得下就照旧压内边距、不出按钮；放不下才出按钮，
+    /// 此时按自然内边距排（反正要滚，没必要再挤），视口让出右端两个按钮的宽度。
+    /// 返回 `(内边距, 排布)`。
+    fn scroll_geom(m: &[TabMetrics], avail_w: i32) -> (i32, TabGeom) {
+        let min_total: i32 = m.iter().map(|(c, _, _)| c + TAB_PAD_MIN * 2).sum();
+        if m.is_empty() || min_total <= avail_w {
+            let pad = Self::shrink_pad(m, avail_w);
+            let content_w = m.iter().map(|(c, _, _)| c + pad * 2).sum();
+            let geom = TabGeom {
+                view_w: avail_w,
+                content_w,
+                arrows: false,
+            };
+            return (pad, geom);
+        }
+        let content_w = m.iter().map(|(c, _, _)| c + TAB_PAD_X * 2).sum();
+        let geom = TabGeom {
+            view_w: (avail_w - TAB_ARROW_W * 2).max(0),
+            content_w,
+            arrows: true,
+        };
+        (TAB_PAD_X, geom)
+    }
+
+    /// 让 `(x, w)` 这一项完整进入视口所需的滚动量：已在视口内就不动；比视口还宽时对齐左缘。
+    fn into_view(scroll: i32, (x, w): (i32, i32), view_w: i32) -> i32 {
+        if x < scroll || w > view_w {
+            x
+        } else if x + w > scroll + view_w {
+            x + w - view_w
+        } else {
+            scroll
+        }
+    }
+
+    /// 「上一个」：把左侧第一个（部分或全部）被卷走的标签露出来，左缘对齐视口左缘。
+    fn prev_stop(xs: &[(i32, i32)], scroll: i32) -> i32 {
+        xs.iter()
+            .rev()
+            .map(|(x, _)| *x)
+            .find(|&x| x < scroll)
+            .unwrap_or(0)
+    }
+
+    /// 「下一个」：把右侧第一个没完整露出来的标签露出来，右缘对齐视口右缘。
+    fn next_stop(xs: &[(i32, i32)], scroll: i32, geom: TabGeom) -> i32 {
+        xs.iter()
+            .map(|(x, w)| x + w)
+            .find(|&right| right > scroll + geom.view_w)
+            .map_or(geom.max_scroll(), |right| right - geom.view_w)
+            .min(geom.max_scroll())
+    }
+
+    /// 当前（补间中的）滚动偏移。收起模式恒为 0。
+    fn scroll_offset(&self) -> i32 {
+        if self.geom.get().arrows {
+            self.scroll_anim.get().value().round() as i32
+        } else {
+            0
+        }
+    }
+
+    /// 条内相对 x 落在哪个翻页按钮上。
+    fn arrow_at(&self, rel_x: i32) -> Option<TabArrow> {
+        let g = self.geom.get();
+        if !g.arrows || rel_x < g.view_w {
+            return None;
+        }
+        Some(if rel_x < g.view_w + TAB_ARROW_W {
+            TabArrow::Prev
+        } else {
+            TabArrow::Next
+        })
+    }
+
+    /// 条内相对 x 落在哪个标签上：计入滚动偏移，按钮区与视口外不算。
+    fn tab_at(&self, rel_x: i32) -> Option<usize> {
+        let g = self.geom.get();
+        if g.arrows && rel_x >= g.view_w {
+            return None;
+        }
+        self.index_at(rel_x + self.scroll_offset())
+    }
+
+    /// 翻页按钮此刻能不能按（滚到头的那一侧置灰）。
+    fn arrow_enabled(&self, arrow: TabArrow) -> bool {
+        let g = self.geom.get();
+        let s = self.scroll_to.get().clamp(0, g.max_scroll());
+        match arrow {
+            TabArrow::Prev => s > 0,
+            TabArrow::Next => s < g.max_scroll(),
+        }
+    }
+
+    /// 按翻页按钮：滑到上一个 / 下一个标签。
+    fn page(&mut self, arrow: TabArrow) -> bool {
+        let g = self.geom.get();
+        let cur = self.scroll_to.get().clamp(0, g.max_scroll());
+        let to = {
+            let xs = self.layout.borrow();
+            match arrow {
+                TabArrow::Prev => Self::prev_stop(&xs, cur),
+                TabArrow::Next => Self::next_stop(&xs, cur, g),
+            }
+        };
+        self.scroll_to.set(to);
+        to != cur
+    }
+
+    /// 滚轮横滚（竖向滚轮也转成横向：标签条只会横着滚）。滚到头返回 false，让外层接着滚。
+    fn wheel_scroll(&mut self, delta: i32) -> bool {
+        let g = self.geom.get();
+        if !g.arrows {
+            return false;
+        }
+        let cur = self.scroll_to.get().clamp(0, g.max_scroll());
+        let px = self.wheel.scroll_px(delta, TAB_WHEEL_PX);
+        let to = (cur + px).clamp(0, g.max_scroll());
+        if to == cur {
+            if px != 0 {
+                self.wheel.reset();
+                return false;
+            }
+            // 零头还没攒够一像素：吃掉，不冒泡（否则外层会被这一点点带着滚）。
+            return true;
+        }
+        self.scroll_to.set(to);
+        // 滚轮即时到位：每格都补间的话，连续滚动会一直追着目标跑、显得发黏。
+        let mut a = self.scroll_anim.get();
+        a.settle(to as f32);
+        self.scroll_anim.set(a);
+        true
     }
 
     /// 设定视觉风格（默认 [`TabStyle::Underline`]）。
@@ -1158,11 +1364,66 @@ impl Widget for TabBar {
         // 布局：标签依次左排，间距 0（靠各自 padding 分隔，命中/居中都按整格算）。
         // 这里用真实可用宽算内边距，比 measure 那份更准，覆盖回缓存。
         let mut m = self.metrics(style, |s, ts| canvas.measure_text(s, ts));
-        let all_icons = self.items.iter().all(|it| it.icon.is_some());
-        let collapsed = Self::collapse(&mut m, all_icons, self.selected(), bounds.w);
+        let (collapsed, pad, geom) = match self.overflow {
+            TabOverflow::Collapse => {
+                let all_icons = self.items.iter().all(|it| it.icon.is_some());
+                let collapsed = Self::collapse(&mut m, all_icons, self.selected(), bounds.w);
+                let geom = TabGeom {
+                    view_w: bounds.w,
+                    content_w: bounds.w,
+                    arrows: false,
+                };
+                (collapsed, Self::shrink_pad(&m, bounds.w), geom)
+            }
+            TabOverflow::Scroll => {
+                let (pad, geom) = Self::scroll_geom(&m, bounds.w);
+                (vec![false; m.len()], pad, geom)
+            }
+        };
         self.collapsed.replace(collapsed.clone());
-        let xs = Self::lay_out(&m, Self::shrink_pad(&m, bounds.w));
+        self.geom.set(geom);
+        let xs = Self::lay_out(&m, pad);
         self.layout.replace(xs.clone());
+
+        // 滚动：目标钳到合法范围；选中项变了（含首帧、按钮刚出现）就把它滚进视野。
+        let off = if geom.arrows {
+            let max = geom.max_scroll();
+            let sel = self.selected();
+            // 按钮刚出现（首帧，或窗口由宽变窄）：没有可延续的滚动位置，直接落位不补间。
+            let appeared = first || self.seen_sel.get().is_none();
+            let mut to = self.scroll_to.get().clamp(0, max);
+            // 只因视口变宽被钳回来的位移（拖窗口缩放时每帧都在变）也直接落位，不拖尾。
+            let mut animate = !appeared && to == self.scroll_to.get();
+            if self.seen_sel.get() != Some(sel) {
+                if let Some(&r) = xs.get(sel) {
+                    to = Self::into_view(to, r, geom.view_w).clamp(0, max);
+                    animate = !appeared;
+                }
+            }
+            self.scroll_to.set(to);
+            self.seen_sel.set(Some(sel));
+            let mut a = self.scroll_anim.get();
+            if a.target() != to as f32 {
+                if animate {
+                    a.retarget(to as f32, th.anim.normal(), Easing::EaseOut);
+                } else {
+                    a.settle(to as f32);
+                }
+            }
+            let v = a.animate();
+            self.scroll_anim.set(a);
+            v.round() as i32
+        } else {
+            // 放得下：滚动状态全部归零，下次按钮出现时按「刚出现」处理。
+            self.scroll_to.set(0);
+            self.seen_sel.set(None);
+            let mut a = self.scroll_anim.get();
+            a.settle(0.0);
+            self.scroll_anim.set(a);
+            0
+        };
+        // 标签的绘制原点：条左缘减去滚动偏移。
+        let ox = bounds.x - off;
 
         // 基线：仅下划线风格有，横贯整条宽度的 1px 底线，下划线压其上。胶囊风格无基线。
         if !pill {
@@ -1176,6 +1437,14 @@ impl Widget for TabBar {
         }
 
         let sel = self.selected();
+        // 文字纵向居中区：下划线风格留出底部指示条带（-3），胶囊风格用满整条高。
+        let th_box = if pill { bounds.h } else { bounds.h - 3 };
+
+        // 滚动时标签只画在视口里，右端留给翻页按钮。
+        if geom.arrows {
+            canvas.save();
+            canvas.clip_rect(Rect::new(bounds.x, bounds.y, geom.view_w, bounds.h));
+        }
 
         // 选中滑块补间（两风格共用）：目标 = 选中项**整格** (x, w)，切换时同一块从旧
         // 标签滑到新标签、宽度贴合新格。补间量存相对坐标，绘制时才加 bounds.x——否则整条
@@ -1209,7 +1478,7 @@ impl Widget for TabBar {
             let (inset_x, inset_y) = (3.0_f32, 5.0_f32);
             let cap_h = (bounds.h as f32 - inset_y * 2.0).max(0.0);
             canvas.fill_round_rect(
-                bounds.x as f32 + px + inset_x,
+                ox as f32 + px + inset_x,
                 bounds.y as f32 + inset_y,
                 (pw - inset_x * 2.0).max(0.0),
                 cap_h,
@@ -1218,12 +1487,10 @@ impl Widget for TabBar {
             );
         }
 
-        // 文字纵向居中区：下划线风格留出底部指示条带（-3），胶囊风格用满整条高。
-        let th_box = if pill { bounds.h } else { bounds.h - 3 };
         for (i, ((content_w, _, text_h), (ix, iw))) in m.iter().zip(xs.iter()).enumerate() {
             // 缓存里存的是相对偏移，绘制需换回绝对 x。
             let (content_w, text_h, iw) = (*content_w, *text_h, *iw);
-            let ix = bounds.x + *ix;
+            let ix = ox + *ix;
 
             // 文字色：禁用 > 选中 > 悬停 > 普通，三态补间；首帧落定。
             // 选中色随风格：下划线用 accent 本色，胶囊用 on_accent（压在实底胶囊上要反色）。
@@ -1303,12 +1570,37 @@ impl Widget for TabBar {
         if !pill && enabled && !self.items.is_empty() {
             let ih = tab.indicator_h();
             canvas.fill_rect(
-                bounds.x as f32 + px,
+                ox as f32 + px,
                 (bounds.y + bounds.h) as f32 - ih,
                 pw,
                 ih,
                 &Paint::fill(tab.accent_text(pal)),
             );
+        }
+
+        if geom.arrows {
+            canvas.restore();
+            let cy = (bounds.y + th_box / 2) as f32;
+            for (k, arrow) in [TabArrow::Prev, TabArrow::Next].into_iter().enumerate() {
+                let cx = (bounds.x + geom.view_w + TAB_ARROW_W * k as i32 + TAB_ARROW_W / 2) as f32;
+                let color = if !enabled || !self.arrow_enabled(arrow) {
+                    pal.text_disabled
+                } else if self.arrow_hover == Some(arrow) {
+                    tab.hover(pal)
+                } else {
+                    tab.inactive(pal)
+                };
+                // 折线而非两段独立线：拐点处端面盖不住夹角外侧，高 DPI 下会裂开。
+                let dx = match arrow {
+                    TabArrow::Prev => 2.5,
+                    TabArrow::Next => -2.5,
+                };
+                canvas.draw_polyline(
+                    &[(cx + dx, cy - 5.0), (cx - dx, cy), (cx + dx, cy + 5.0)],
+                    1.6,
+                    &Paint::fill(color),
+                );
+            }
         }
     }
 
@@ -1316,23 +1608,34 @@ impl Widget for TabBar {
         match ev {
             Event::Pointer(p) => match p.kind {
                 PointerKind::Enter | PointerKind::Move => {
-                    let h = if ctx.bounds().contains(p.pos) {
-                        self.index_at(p.pos.x - ctx.bounds().x)
-                    } else {
-                        None
-                    };
-                    if h != self.hover {
+                    let inside = ctx.bounds().contains(p.pos);
+                    let rel = p.pos.x - ctx.bounds().x;
+                    let h = if inside { self.tab_at(rel) } else { None };
+                    let a = if inside { self.arrow_at(rel) } else { None };
+                    if h != self.hover || a != self.arrow_hover {
                         self.hover = h;
+                        self.arrow_hover = a;
                         ctx.mark_dirty();
                     }
                     true
                 }
                 PointerKind::Leave => {
-                    if self.hover.is_some() {
+                    if self.hover.is_some() || self.arrow_hover.is_some() {
                         self.hover = None;
+                        self.arrow_hover = None;
                         ctx.mark_dirty();
                     }
                     true
+                }
+                PointerKind::Wheel(delta) | PointerKind::HWheel(delta) => {
+                    let moved = self.wheel_scroll(delta);
+                    if moved {
+                        // 内容在指针下移走了：按新偏移重判悬停的标签。
+                        let rel = p.pos.x - ctx.bounds().x;
+                        self.hover = self.tab_at(rel);
+                        ctx.mark_dirty();
+                    }
+                    moved
                 }
                 PointerKind::Down => {
                     ctx.request_focus();
@@ -1340,13 +1643,17 @@ impl Widget for TabBar {
                 }
                 PointerKind::Up => {
                     if ctx.bounds().contains(p.pos) {
-                        if let Some(i) = self.index_at(p.pos.x - ctx.bounds().x) {
+                        let rel = p.pos.x - ctx.bounds().x;
+                        if let Some(a) = self.arrow_at(rel) {
+                            if self.page(a) {
+                                ctx.mark_dirty();
+                            }
+                        } else if let Some(i) = self.tab_at(rel) {
                             self.select(i, ctx);
                         }
                     }
                     true
                 }
-                _ => false,
             },
             // `!k.ctrl` 同按钮：带修饰键的 Enter 留给应用做「提交」，标签条的激活键是
             // 裸 Enter / 空格，切换键是 ←→/Home/End。
@@ -1374,7 +1681,12 @@ impl Widget for TabBar {
 
     fn reset_interaction(&mut self) {
         self.hover = None;
+        self.arrow_hover = None;
         self.primed.set(false); // 下次显示瞬时落定，不回放旧 hover / 旧指示条位置
+    }
+
+    fn as_any_mut(&mut self) -> Option<&mut dyn std::any::Any> {
+        Some(self)
     }
 
     fn tooltip(&self) -> Option<String> {
@@ -1580,6 +1892,119 @@ mod tests {
         assert_eq!(b.tooltip().as_deref(), Some("权限"));
         b.hover = Some(0);
         assert_eq!(b.tooltip(), None, "没收起的项文字仍在");
+    }
+
+    /// 逐项度量的简写：(内容宽, 整宽, 行高)，整宽按自然内边距。
+    fn mets(contents: &[i32]) -> Vec<TabMetrics> {
+        contents
+            .iter()
+            .map(|c| (*c, c + TAB_PAD_X * 2, 16))
+            .collect()
+    }
+
+    #[test]
+    fn scroll_geom_adds_arrows_only_when_min_padding_cannot_fit() {
+        let m = mets(&[40, 40, 40]);
+        let natural: i32 = m.iter().map(|(_, w, _)| w).sum();
+        let min_total: i32 = m.iter().map(|(c, _, _)| c + TAB_PAD_MIN * 2).sum();
+
+        let (pad, g) = TabBar::scroll_geom(&m, natural);
+        assert_eq!((pad, g.arrows, g.view_w), (TAB_PAD_X, false, natural));
+
+        let (pad, g) = TabBar::scroll_geom(&m, min_total);
+        assert!(!g.arrows, "压内边距放得下就不出按钮");
+        assert!((TAB_PAD_MIN..TAB_PAD_X).contains(&pad), "实得内边距 {pad}");
+
+        let (pad, g) = TabBar::scroll_geom(&m, min_total - 1);
+        assert!(g.arrows, "最小内边距也放不下才出按钮");
+        assert_eq!(pad, TAB_PAD_X, "反正要滚，按自然内边距排");
+        assert_eq!(
+            g.view_w,
+            min_total - 1 - TAB_ARROW_W * 2,
+            "视口让出两个按钮"
+        );
+        assert_eq!(g.content_w, natural);
+        assert_eq!(g.max_scroll(), natural - g.view_w);
+    }
+
+    #[test]
+    fn into_view_moves_only_as_far_as_needed() {
+        assert_eq!(TabBar::into_view(50, (60, 20), 100), 50, "已在视口内不动");
+        assert_eq!(TabBar::into_view(50, (30, 20), 100), 30, "在左侧：左缘对齐");
+        assert_eq!(
+            TabBar::into_view(50, (140, 30), 100),
+            70,
+            "在右侧：右缘对齐"
+        );
+        assert_eq!(
+            TabBar::into_view(0, (40, 150), 100),
+            40,
+            "比视口宽：对齐左缘"
+        );
+    }
+
+    #[test]
+    fn page_buttons_step_one_tab_at_a_time() {
+        let xs = [(0, 50), (50, 50), (100, 50), (150, 50)];
+        let g = TabGeom {
+            view_w: 80,
+            content_w: 200,
+            arrows: true,
+        };
+        // 视口 [0,80)：第 2 项（50..100）没露全，「下一个」把它的右缘对齐视口右缘。
+        assert_eq!(TabBar::next_stop(&xs, 0, g), 20);
+        assert_eq!(TabBar::next_stop(&xs, 20, g), 70);
+        assert_eq!(TabBar::next_stop(&xs, 70, g), 120);
+        assert_eq!(TabBar::next_stop(&xs, 120, g), 120, "到头不再动");
+        // 「上一个」把左侧第一个被卷走的标签左缘对齐视口左缘。
+        assert_eq!(TabBar::prev_stop(&xs, 120), 100);
+        assert_eq!(TabBar::prev_stop(&xs, 100), 50);
+        assert_eq!(TabBar::prev_stop(&xs, 30), 0);
+        assert_eq!(TabBar::prev_stop(&xs, 0), 0, "到头不再动");
+    }
+
+    /// 造一条已排布好、需要滚动的标签条：4 项各宽 50，视口 80。
+    fn scrolled_bar() -> TabBar {
+        let b = bar(&["A", "B", "C", "D"], signal(0));
+        b.layout
+            .replace(vec![(0, 50), (50, 50), (100, 50), (150, 50)]);
+        b.geom.set(TabGeom {
+            view_w: 80,
+            content_w: 200,
+            arrows: true,
+        });
+        b
+    }
+
+    #[test]
+    fn wheel_scrolls_and_bubbles_at_the_ends() {
+        let mut b = scrolled_bar();
+        assert!(!b.wheel_scroll(120), "已在最左，向上滚冒泡给外层");
+        assert!(b.wheel_scroll(-120), "向下滚 = 往右滚");
+        assert_eq!(b.scroll_to.get(), TAB_WHEEL_PX);
+        assert_eq!(b.scroll_offset(), TAB_WHEEL_PX, "滚轮即时到位，不补间");
+        assert!(b.wheel_scroll(-240));
+        assert_eq!(b.scroll_to.get(), 120, "钳到最大滚动量");
+        assert!(!b.wheel_scroll(-120), "到最右再滚冒泡");
+
+        let mut fits = bar(&["A"], signal(0));
+        assert!(!fits.wheel_scroll(-120), "不需要滚动时不吃滚轮");
+    }
+
+    #[test]
+    fn hit_test_accounts_for_scroll_and_arrow_area() {
+        let mut b = scrolled_bar();
+        assert_eq!(b.tab_at(10), Some(0));
+        assert_eq!(b.arrow_at(10), None);
+        assert_eq!(b.arrow_at(80), Some(TabArrow::Prev));
+        assert_eq!(b.arrow_at(80 + TAB_ARROW_W), Some(TabArrow::Next));
+        assert_eq!(b.tab_at(85), None, "按钮区不命中标签");
+        assert!(!b.arrow_enabled(TabArrow::Prev));
+        assert!(b.arrow_enabled(TabArrow::Next));
+
+        b.wheel_scroll(-120);
+        assert_eq!(b.tab_at(10), Some(1), "滚过 48 后视口左缘下是第 2 项");
+        assert!(b.arrow_enabled(TabArrow::Prev));
     }
 
     /// 造一条标签条，`off` 里的下标为禁用项。

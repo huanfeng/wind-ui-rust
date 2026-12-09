@@ -295,9 +295,18 @@ switcher 按内容取尺寸（新旧交叠时取两者之大），不强加撑�
 `Presence::fade().slide(0, 8)`）。切换期间新旧两份内容同时存在，大块内容会短暂占双份内存；`key` 写入相同
 的值不会重建。
 
-**标签条放不下时**：先把各项左右内边距收到下限；仍放不下且每项都带图标（`tabs_icons` 或全部设了
-`icon_content` 的 `tabs_items`）时，从最右一项起逐个把未选中项收成只剩图标，收到放得下为止，悬停用
-tooltip 显示全文；选中项始终保留文字。所以窄窗口里的标签条请尽量给每项配图标。
+**标签条放不下时**：先把各项左右内边距收到下限；仍放不下时按 `TabOverflow` 处理，用
+`Element::tabs*(..).tab_overflow(mode)`（或直接构造时 `TabBar::overflow(mode)`）选择：
+
+- `TabOverflow::Scroll`（默认）：标签文字始终完整，条右端出现「上一个 / 下一个」按钮（一次翻一项，
+  到头的一侧置灰），竖向 / 横向滚轮都能横滚（滚到头冒泡给外层容器），选中项变化时自动滚进视野。
+  适合文案长度不可控的多语言界面。
+- `TabOverflow::Collapse`：每项都带图标（`tabs_icons` 或全部设了 `icon_content` 的 `tabs_items`）时，
+  从最右一项起逐个把未选中项收成只剩图标，收到放得下为止，悬停用 tooltip 显示全文；选中项始终保留文字。
+
+```rust
+Element::tabs_icons(sel, pages).tab_overflow(TabOverflow::Collapse)
+```
 
 **标签逐项禁用**用 `tabs_items`：`tabs` / `tabs_icons` / `tabs_pill` 在内部自己造标签项，
 要给某一项绑可用态就得自己造 `TabItem`。

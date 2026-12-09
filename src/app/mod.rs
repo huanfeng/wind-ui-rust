@@ -67,6 +67,8 @@ mod presence_tests;
 mod shared_state_tests;
 #[cfg(test)]
 mod switch_tests;
+#[cfg(test)]
+mod tab_scroll_tests;
 mod toast;
 mod tooltip;
 

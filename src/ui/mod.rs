@@ -3485,6 +3485,24 @@ impl Element {
         page
     }
 
+    /// 标签条放不下时的处理方式（默认 [`TabOverflow::Scroll`](containers::TabOverflow::Scroll)：
+    /// 右端出现「上一个 / 下一个」按钮、滚轮可滚；[`Collapse`](containers::TabOverflow::Collapse)
+    /// 则把未选中项收成只剩图标）。只能链在 `tabs` / `tabs_icons` / `tabs_pill` / `tabs_items`
+    /// 之后——debug 构建下误用会 panic 提示，release 下静默忽略。
+    #[track_caller]
+    pub fn tab_overflow(mut self, mode: containers::TabOverflow) -> Self {
+        let bar = self.children.first_mut().and_then(|bar| {
+            bar.widget
+                .as_any_mut()
+                .and_then(|a| a.downcast_mut::<containers::TabBar>())
+        });
+        match bar {
+            Some(b) => b.set_overflow(mode),
+            None => debug_assert!(false, "tab_overflow() 只能用于 Element::tabs*(..)"),
+        }
+        self
+    }
+
     /// `tabs` / `tabs_icons` / `tabs_pill` 的共同骨架：整条标签条是**一个**
     /// [`containers::TabBar`] 自绘节点（滑动选中滑块要跨标签的布局信息，拆成多节点就
     /// 拿不到），下方是内容区。条高与（下划线风格的）贯穿基线均由 TabBar 自己按主题决定，
