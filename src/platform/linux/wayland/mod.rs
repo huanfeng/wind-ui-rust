@@ -1541,6 +1541,8 @@ impl Wl {
         if crate::signal::take_cross_window_dirty() {
             for w in &mut self.windows {
                 if w.key != key {
+                    // 光标脏区会让下一帧走局部重绘、不重排，见 `on_shared_state_changed`。
+                    w.handler.on_shared_state_changed();
                     w.needs_paint = true;
                 }
             }

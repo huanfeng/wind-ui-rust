@@ -457,6 +457,23 @@ fn mark_dirty(win: &NSWindow) {
     }
 }
 
+/// 告诉窗口共享信号被别处改了，再标脏（见 `AppHandler::on_shared_state_changed`）。
+///
+/// 光标脏不够：手里攥着小脏区的窗口会走局部重绘、不重排，`host_signal` 不重建。
+/// 借用取 `try_borrow_mut`：调用方跳过了自己，但别的窗口此刻若正被借着（重入），
+/// 宁可少这一次通知（仍会标脏），也不能 panic。
+fn mark_shared_state_changed(win: &NSWindow) {
+    if let Some(view) = win
+        .contentView()
+        .and_then(|v| v.downcast::<ContentView>().ok())
+    {
+        if let Ok(mut st) = view.ivars().try_borrow_mut() {
+            st.handler.on_shared_state_changed();
+        }
+    }
+    mark_dirty(win);
+}
+
 /// 标脏所有窗口。跨线程唤醒走这里——唤的是"这个应用"，不是某一个窗口。
 fn mark_all_windows_dirty() {
     for w in live_windows() {
@@ -2187,7 +2204,7 @@ impl ContentView {
             if me.as_ref().is_some_and(|m| same_window(m, &w)) {
                 continue;
             }
-            mark_dirty(&w);
+            mark_shared_state_changed(&w);
         }
     }
 

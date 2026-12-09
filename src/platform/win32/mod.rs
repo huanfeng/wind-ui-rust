@@ -685,6 +685,9 @@ unsafe fn apply_app_effects(repaint: bool) {
     let dirty = crate::signal::take_cross_window_dirty();
     if repaint || dirty {
         for h in live_windows() {
+            if dirty {
+                mark_shared_state_changed(h);
+            }
             let _ = InvalidateRect(Some(h), None, false);
         }
     }
@@ -3203,8 +3206,20 @@ unsafe fn broadcast_signal_dirty(origin: HWND) {
     }
     for h in live_windows() {
         if h != origin {
+            mark_shared_state_changed(h);
             let _ = InvalidateRect(Some(h), None, false);
         }
+    }
+}
+
+/// 通知窗口：共享信号被别处改了，下一帧要重排整窗，下一个输入前要先追上
+/// （见 `AppHandler::on_shared_state_changed`）。光 `InvalidateRect` 不够——
+/// 手里攥着小脏区的窗口会走局部重绘、不重排。
+///
+/// 调用方不得持有任何 `WindowState` 借用（这里要借 `h` 的）。
+unsafe fn mark_shared_state_changed(h: HWND) {
+    if let Some(state) = state_from(h) {
+        state.handler.on_shared_state_changed();
     }
 }
 

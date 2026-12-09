@@ -1660,6 +1660,10 @@ impl X11 {
         let dirty = crate::signal::take_cross_window_dirty();
         if repaint || dirty {
             for w in &mut self.windows {
+                if dirty {
+                    // 光标脏区会让下一帧走局部重绘、不重排，见 `on_shared_state_changed`。
+                    w.handler.on_shared_state_changed();
+                }
                 w.needs_paint = true;
             }
         }
@@ -2248,6 +2252,7 @@ impl X11 {
         if crate::signal::take_cross_window_dirty() {
             for w in &mut self.windows {
                 if w.id != id {
+                    w.handler.on_shared_state_changed();
                     w.needs_paint = true;
                 }
             }

@@ -1587,6 +1587,17 @@ impl Tree {
         }
     }
 
+    /// 帧外只跑响应式相位（不 measure / arrange）：让 `host_signal` 等按新数据重建子树。
+    ///
+    /// 给跨窗共享状态变更用（见 `AppHandler::on_shared_state_changed`）：目的只是当场拆掉
+    /// 旧数据的行，完整布局留给随后那一帧。新建的行此刻还没有 bounds，命中测试打不中它们，
+    /// 下一帧布局后即正常。没有响应式节点的窗口什么也不做。
+    pub(crate) fn run_reactive_updates(&mut self) {
+        if !self.reactive_nodes.is_empty() {
+            self.dispatch_reactive_updates();
+        }
+    }
+
     /// 在 layout 前向所有响应式节点广播 on_update；同时剔除已被删除的节点。
     ///
     /// on_update 中动态重建的子树可能注册**新的**响应式节点（`register_reactive` 追加到

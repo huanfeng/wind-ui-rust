@@ -64,6 +64,8 @@ mod pin_crash_tests;
 #[cfg(test)]
 mod presence_tests;
 #[cfg(test)]
+mod shared_state_tests;
+#[cfg(test)]
 mod switch_tests;
 mod toast;
 mod tooltip;
@@ -4215,6 +4217,30 @@ impl AppHandler for UiHost {
 
     fn request_full_frame(&mut self) {
         self.damage.needs_full = true;
+    }
+
+    fn on_shared_state_changed(&mut self) {
+        // 整窗：变的是什么不知道（标签文字、显隐都可能），局部脏区覆盖不到。
+        self.damage.needs_full = true;
+        // 下一帧照常重排：结构签名比对、悬停重判、`refresh_focus` 都挂在帧里的那次布局上。
+        self.damage.needs_relayout = true;
+        // 而且**当场**跑一次响应式相位：`host_signal` 等只在这一相位里重建，不立刻拆掉
+        // 旧数据的行，出帧之前任何一条走树的消息都会读到它们——指针 / 键盘、失活时收浮层
+        // （菜单栏联动扫全树），以及无边框窗每次鼠标移动都先来的 `WM_NCHITTEST`
+        // （`interactive_at` / `window_drag_at` 是 `&self`，补不了）。应用若已回收那些行的
+        // 信号，读到就 panic，在窗口过程里直接 abort。
+        //
+        // 这是在**别的窗口**的分发收尾里调的，帧环境要自己备齐：本窗的窗口状态、帧时钟、
+        // 主题快照（行构建器读主题；同一次回调里刚换主题的话，不注入就把旧配色烘进新行，
+        // 而主题变化不会让 `DynList` 再重建）。窗口状态用完还给发起方——它之后的对话框
+        // 回调还要读。主题只注入线程局部、不改 `self.theme`，下一帧 `begin_frame` 的指针
+        // 比对照常能发现主题变了、整窗重排。
+        let origin_state = crate::event::window_state();
+        self.enter();
+        self.sync_clock();
+        crate::theme::set_current(self.theme_src.current());
+        self.tree.run_reactive_updates();
+        crate::event::set_window_state(origin_state);
     }
 
     fn pending_damage(&self) -> Option<crate::geometry::Rect> {
