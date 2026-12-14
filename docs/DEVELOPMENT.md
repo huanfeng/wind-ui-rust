@@ -79,6 +79,7 @@ cargo run --example <name> -- --screenshot out.png --scale 1.5   # 验证高 DPI
 #   --size W H
 # 命中诊断：点击落空时总会打印一行（落空是无声的，截图和没点一样）；
 #   WINDUI_HITS=1 额外打印成功命中的节点与矩形
+# 每帧画像：WINDUI_PROF=1 打印耗时与工作量（layout/measure/arrange/paint/text 次数）
 ```
 
 ```bash

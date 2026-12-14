@@ -153,6 +153,11 @@ Linux 上上述命令同样可跑（单测、截图回归都不需要 X 服务�
   > 当时 22 个 RichText 测试有 21 个写着 `.width(200)`，showcase 那处写着 `.width_match()`——
   > 全部落在相等的那一侧，无一暴露。写测试时为让折行可预测而钉死宽度、写示例时为排版好看而
   > `width_match`，是会让整个测试集体系统性偏向同一侧的写法惯性，需要刻意对抗。
+- **性能用次数断言，不用耗时**：`Tree::work_stats()` 累计布局次数、节点 measure / arrange /
+  paint 次数与布局期文字测量次数（`WorkStats::since` 取差）。`src/app/work_budget_tests.rs` 守着
+  「无动画的界面若干帧后宿主不再请求续帧」（空闲零 CPU 的宿主侧前提）与交互预算（悬停不重排、
+  按键至多一次整树重排且走局部重绘）。哪个控件忘了停 `request_repaint`，那里先红。真窗口里
+  `WINDUI_PROF=1` 的每帧画像带同一组计数（`work: layout= measure= …`）。
 - 改公共 API 后跑 `cargo build --examples` 确认全部示例适配。
 - 触摸惯性等**只能真机验证**的特性，代码自洽 + 单测覆盖可测部分后，明确请用户在触摸屏实测，别声称"已验证"。
 
@@ -237,6 +242,7 @@ cargo test  --config 'patch.crates-io.windui.path="../wind-ui-rust"'
 | 改了视觉硬编码颜色 | 走 `theme::current()`，破坏主题一致性会被审查打回。 |
 | 改公共 API 漏改示例 | `cargo build --examples` 兜底。 |
 | 选区/命中类测试全绿但真机失效 | 测试若清一色钉死宽度，会漏掉 Wrap 宽下 `avail.w != content.w` 的路径。至少留一个不设宽用例，见 §5。 |
+| 新控件持续动画停不下来（空闲 CPU 不归零） | `settled_window_sleeps` 那组预算测试里放一个该控件，睡不下去会直接报。 |
 | `LF will be replaced by CRLF` 警告 | Windows 换行符提示，无害，忽略。 |
 
 ---

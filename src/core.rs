@@ -1162,6 +1162,112 @@ struct Slot {
     node: Option<Node>,
 }
 
+/// 树上累计的**工作量计数**：布局、绘制各做了多少次节点级的活（见 [`Tree::work_stats`]）。
+///
+/// 为测试写"工作量预算"而设：断言"按一个键只重排了这么多节点"、"稳定后的一帧什么都没画"，
+/// 而不是断言耗时——耗时在 CI 上随机抖，次数是确定的。性能回归（某处改动让每次按键都整树
+/// 重排、某个控件每帧都重测文字）因此能被单测抓住，不必等真机看 CPU 不归零。
+///
+/// 计数只增不减（溢出回绕），由调用方前后各取一次相减，或先 [`Tree::reset_work_stats`]。
+#[derive(Clone, Copy, Debug, Default, PartialEq, Eq)]
+pub struct WorkStats {
+    /// `layout_root` 的次数（每次都是整树 measure + arrange 一遍）。
+    pub layouts: u32,
+    /// 节点 `measure` 的次数（同一节点被父容器量两遍记两次）。
+    pub measured: u32,
+    /// 节点 `arrange` 的次数。
+    pub arranged: u32,
+    /// 控件 `paint` 被调用的次数（被局部重绘裁掉、不可见的节点不计）。
+    pub painted: u32,
+    /// 布局期间文字引擎 `measure` 的次数（不含绘制期的排版）。
+    pub text_measures: u32,
+}
+
+impl WorkStats {
+    /// 逐项 `self - earlier`（回绕减）：前后两次快照之差即这段代码做的工作量。
+    pub fn since(self, earlier: WorkStats) -> WorkStats {
+        WorkStats {
+            layouts: self.layouts.wrapping_sub(earlier.layouts),
+            measured: self.measured.wrapping_sub(earlier.measured),
+            arranged: self.arranged.wrapping_sub(earlier.arranged),
+            painted: self.painted.wrapping_sub(earlier.painted),
+            text_measures: self.text_measures.wrapping_sub(earlier.text_measures),
+        }
+    }
+}
+
+/// [`WorkStats`] 的累加器：`paint` 走 `&self`，故全用 `Cell`。
+#[derive(Default)]
+struct StatCells {
+    layouts: Cell<u32>,
+    measured: Cell<u32>,
+    arranged: Cell<u32>,
+    painted: Cell<u32>,
+    text_measures: Cell<u32>,
+}
+
+impl StatCells {
+    fn bump(c: &Cell<u32>) {
+        c.set(c.get().wrapping_add(1));
+    }
+
+    fn snapshot(&self) -> WorkStats {
+        WorkStats {
+            layouts: self.layouts.get(),
+            measured: self.measured.get(),
+            arranged: self.arranged.get(),
+            painted: self.painted.get(),
+            text_measures: self.text_measures.get(),
+        }
+    }
+}
+
+/// 布局期间包住文字引擎、给 `measure` 计数的转发层。只有布局入口（`layout_root`）用它，
+/// 所以 `text_measures` 只算布局期的测量。每个方法都必须转发——漏转一个带默认实现的
+/// 方法，真实引擎的覆写就被默认实现顶替，测量结果会悄悄变样。
+struct CountingText<'a> {
+    inner: &'a mut dyn TextEngine,
+    count: &'a Cell<u32>,
+}
+
+impl TextEngine for CountingText<'_> {
+    fn set_scale(&mut self, scale: f32) {
+        self.inner.set_scale(scale);
+    }
+    fn scale(&self) -> f32 {
+        self.inner.scale()
+    }
+    fn measure(&mut self, text: &str, ts: &crate::text::TextStyle, max_width: Option<f32>) -> Size {
+        StatCells::bump(self.count);
+        self.inner.measure(text, ts, max_width)
+    }
+    fn advance(&mut self, text: &str, ts: &crate::text::TextStyle) -> f32 {
+        self.inner.advance(text, ts)
+    }
+    fn line_metrics(
+        &mut self,
+        text: &str,
+        ts: &crate::text::TextStyle,
+    ) -> crate::text::LineMetrics {
+        self.inner.line_metrics(text, ts)
+    }
+    fn draw(
+        &mut self,
+        pixmap: &mut tiny_skia::Pixmap,
+        text: &str,
+        rect: Rect,
+        color: Color,
+        align: Align,
+        ts: &crate::text::TextStyle,
+        clip: Option<Rect>,
+    ) {
+        self.inner.draw(pixmap, text, rect, color, align, ts, clip);
+    }
+    fn glyph_source(&mut self) -> Option<&mut dyn crate::text::GlyphSource> {
+        self.inner.glyph_source()
+    }
+}
+
 /// 节点树 + arena。
 pub struct Tree {
     /// 浮层「收起即吞」吃掉了一次按下，等它配对的抬起（见 `dispatch_pointer`）。
@@ -1253,6 +1359,8 @@ pub struct Tree {
     /// 挂在树上而非线程全局：同线程跑多个窗口时，全局栈会让在 A 窗口按下的 ESC 关掉
     /// B 窗口的对话框。归属到树，每个宿主只看得见自己那棵树上的遮罩。
     modals: Vec<(NodeId, Signal<bool>)>,
+    /// 工作量计数（见 [`WorkStats`]）。
+    stats: StatCells,
     /// 测试钩子：`topmost_modal` 全树扫描的次数（见 `modal_perf_tests`）。
     #[cfg(test)]
     pub(crate) modal_scans: std::cell::Cell<u32>,
@@ -1300,9 +1408,29 @@ impl Tree {
             layout_size: Size::ZERO,
             layout_following: RefCell::new(Vec::new()),
             modals: Vec::new(),
+            stats: StatCells::default(),
             #[cfg(test)]
             modal_scans: std::cell::Cell::new(0),
             overlays: Vec::new(),
+        }
+    }
+
+    /// 至今累计的工作量计数（见 [`WorkStats`]）。前后各取一次用 [`WorkStats::since`] 相减。
+    pub fn work_stats(&self) -> WorkStats {
+        self.stats.snapshot()
+    }
+
+    /// 计数清零。
+    pub fn reset_work_stats(&self) {
+        let c = &self.stats;
+        for cell in [
+            &c.layouts,
+            &c.measured,
+            &c.arranged,
+            &c.painted,
+            &c.text_measures,
+        ] {
+            cell.set(0);
         }
     }
 
@@ -1675,19 +1803,28 @@ impl Tree {
         // 滚动绑定同步相位：on_update 可能改 scroll_y 或写绑定信号，先广播完再对齐，
         // 本帧 measure/arrange 拿到的就是已收敛的偏移。
         self.sync_scroll_bindings();
+        StatCells::bump(&self.stats.layouts);
+        // 计数转发层借的是 `stats` 的一个 Cell，下面的递归要 `&mut self`：先把 Cell 的
+        // 计数挪到局部，跑完再写回，避免与整树可变借用冲突。
+        let text_count = Cell::new(self.stats.text_measures.get());
+        let mut text = CountingText {
+            inner: text,
+            count: &text_count,
+        };
         if let Some(root) = self.root {
             self.measure(
                 root,
                 MeasureSpec::exactly(size.w),
                 MeasureSpec::exactly(size.h),
-                text,
+                &mut text,
             );
             self.arrange(root, Rect::from_size(size));
         }
         self.dispatch_scroll_edges();
         // 浮层必须排在整棵树 arrange **之后**：它的锚点取自父节点的绝对矩形，
         // 而那要等父级排完才成立。
-        self.layout_overlays(size, text);
+        self.layout_overlays(size, &mut text);
+        self.stats.text_measures.set(text_count.get());
         self.sync_layout_anims(!resized);
     }
 
@@ -2096,6 +2233,7 @@ impl Tree {
         hspec: MeasureSpec,
         text: &mut dyn TextEngine,
     ) -> Size {
+        StatCells::bump(&self.stats.measured);
         let (layout, padding, min_width, max_width, max_height, visible) = match self.get(id) {
             Some(n) => (
                 n.layout,
@@ -2518,6 +2656,7 @@ impl Tree {
     // ---- Arrange ----
 
     fn arrange(&mut self, id: NodeId, bounds: Rect) {
+        StatCells::bump(&self.stats.arranged);
         let (layout, padding, visible) = match self.get(id) {
             Some(n) => (n.layout, n.padding, n.layout_visible()),
             None => return,
@@ -3229,6 +3368,7 @@ impl Tree {
 
             // 标记当前节点矩形：节点内的 anim::request_repaint 会把脏区归到此处（局部重绘用）。
             crate::anim::set_paint_rect(Some(abs));
+            StatCells::bump(&self.stats.painted);
             n.widget
                 .paint(abs, content, n.focused, enabled, canvas, &n.style);
             crate::anim::set_paint_rect(None);

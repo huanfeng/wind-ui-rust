@@ -71,6 +71,8 @@ mod switch_tests;
 mod tab_scroll_tests;
 mod toast;
 mod tooltip;
+#[cfg(test)]
+mod work_budget_tests;
 
 use damage::DamageState;
 use fling::ScrollState;
@@ -3919,6 +3921,7 @@ fn prof_frame(
     renderer: crate::platform::ActiveRenderer,
     size: Size,
     why: &str,
+    work: crate::core::WorkStats,
 ) {
     use std::cell::Cell;
     thread_local! { static LAST: Cell<Option<std::time::Instant>> = const { Cell::new(None) }; }
@@ -3928,10 +3931,15 @@ fn prof_frame(
             .map(|p| frame_t0.duration_since(p).as_secs_f64() * 1000.0);
         let gap = gap.map_or_else(|| "-".to_string(), |g| format!("{g:.1}"));
         crate::render::prof::log(&format!(
-            "[prof] {kind} {:.2}ms gap={gap}ms {renderer:?} {}x{} {why}  {}",
+            "[prof] {kind} {:.2}ms gap={gap}ms {renderer:?} {}x{} {why}  work: layout={} measure={} arrange={} paint={} text={}  {}",
             frame_t0.elapsed().as_secs_f64() * 1000.0,
             size.w,
             size.h,
+            work.layouts,
+            work.measured,
+            work.arranged,
+            work.painted,
+            work.text_measures,
             crate::render::prof::take_summary()
         ));
     }
@@ -3944,6 +3952,8 @@ impl AppHandler for UiHost {
     fn render(&mut self, target: &mut dyn crate::render::RenderTarget, size: Size) {
         // 帧耗时计时（WINDUI_FPS=1 时在左上角显示，用于排查渲染开销）。
         let frame_t0 = std::time::Instant::now();
+        // 本帧工作量的起点（`WINDUI_PROF` 画像里与耗时并列打印）。
+        let work0 = self.tree.work_stats();
         self.begin_frame();
         // 动画：清上一帧请求/脏区并刷新帧时钟，绘制中控件可重新请求。
         crate::anim::reset_request();
@@ -3998,7 +4008,15 @@ impl AppHandler for UiHost {
                     std::mem::take(&mut self.damage.last_why_input),
                     self.damage.last_why
                 );
-                prof_frame("partial", frame_t0, self.tree.active_renderer, size, &why);
+                let work = self.tree.work_stats().since(work0);
+                prof_frame(
+                    "partial",
+                    frame_t0,
+                    self.tree.active_renderer,
+                    size,
+                    &why,
+                    work,
+                );
             }
             return;
         }
@@ -4055,7 +4073,15 @@ impl AppHandler for UiHost {
                 std::mem::take(&mut self.damage.last_why_input),
                 self.damage.last_why
             );
-            prof_frame("full", frame_t0, self.tree.active_renderer, size, &why);
+            let work = self.tree.work_stats().since(work0);
+            prof_frame(
+                "full",
+                frame_t0,
+                self.tree.active_renderer,
+                size,
+                &why,
+                work,
+            );
         }
     }
 

@@ -3210,6 +3210,24 @@ assert_eq!(windui::testing::run_with_hotkey_ctx(|ctx| ctx.show_window()), Some(W
 
 ---
 
+### 9.3 用工作量计数守性能
+
+`Tree::work_stats()` 返回树上累计的 `WorkStats`：`layouts`（整树布局次数）、`measured` /
+`arranged`（节点 measure / arrange 次数）、`painted`（控件 `paint` 被调用次数，局部重绘裁掉的
+不计）、`text_measures`（布局期文字测量次数）。前后各取一次、用 `since` 相减，就是这段代码
+做了多少活：
+
+```rust
+let before = tree.work_stats();
+// …分发一次按键、跑一次布局与绘制…
+let w = tree.work_stats().since(before);
+assert!(w.layouts <= 1, "一次按键至多整树重排一次：{w:?}");
+```
+
+断言**次数**而不是耗时：耗时在 CI 上随机抖，次数是确定的。自定义控件若在 `paint` 里每帧都
+`request_repaint`、或一次交互触发了多次重排，这种断言能当场抓住。真窗口里设 `WINDUI_PROF=1`，
+每帧画像也带同一组计数。
+
 ## 10. 第三方开发规范（Do / Don't）
 
 **Do**
