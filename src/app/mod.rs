@@ -48,6 +48,7 @@ mod focus;
 mod hint;
 #[cfg(test)]
 mod hint_tests;
+pub mod inspect;
 #[cfg(test)]
 mod key_damage_tests;
 #[cfg(test)]
@@ -1179,6 +1180,7 @@ fn merge_screenshot_cfg(mut win: WindowConfig, app: &WindowConfig) -> WindowConf
     win.screenshot_scale = app.screenshot_scale;
     win.screenshot_rclick = app.screenshot_rclick;
     win.screenshot_clicks = app.screenshot_clicks.clone();
+    win.screenshot_dump_tree = app.screenshot_dump_tree;
     win.screenshot_hover = app.screenshot_hover;
     win.screenshot_drag = app.screenshot_drag;
     win.screenshot_keys = app.screenshot_keys.clone();
@@ -1261,6 +1263,7 @@ impl App {
                 screenshot_scale: 1.0,
                 screenshot_rclick: None,
                 screenshot_clicks: Vec::new(),
+                screenshot_dump_tree: false,
                 screenshot_hover: None,
                 screenshot_drag: None,
                 screenshot_keys: Vec::new(),
@@ -1829,18 +1832,37 @@ impl App {
                 self.cfg.screenshot_rclick = Some((x, y));
             }
         }
-        // --click X Y：截屏前合成左键单击，验证下拉展开等交互视觉。
-        // 可重复出现，按序回放（如展开复选菜单后连点两个开关，验证菜单不关）。
+        // --click X Y / --click-on <文字>：截屏前合成左键单击，验证下拉展开等交互视觉。
+        // 可重复出现、两种写法可混用，按写的顺序回放（如展开复选菜单后连点两个开关，
+        // 验证菜单不关）。`--click-on` 按回放到那一步时界面上画着的字找位置，不用量坐标，
+        // 内容重排后也不会指错控件。
         for (i, a) in args.iter().enumerate() {
-            if a != "--click" {
-                continue;
+            match a.as_str() {
+                "--click" => {
+                    if let (Some(x), Some(y)) = (
+                        args.get(i + 1).and_then(|s| s.parse::<i32>().ok()),
+                        args.get(i + 2).and_then(|s| s.parse::<i32>().ok()),
+                    ) {
+                        self.cfg
+                            .screenshot_clicks
+                            .push(platform::ScreenshotClick::At(x, y));
+                    }
+                }
+                "--click-on" => match args.get(i + 1) {
+                    Some(t) if !t.trim().is_empty() => self
+                        .cfg
+                        .screenshot_clicks
+                        .push(platform::ScreenshotClick::On(t.clone())),
+                    _ => {
+                        eprintln!("[windui] --click-on 需要一段文字（如 --click-on 保存），已忽略")
+                    }
+                },
+                _ => {}
             }
-            if let (Some(x), Some(y)) = (
-                args.get(i + 1).and_then(|s| s.parse::<i32>().ok()),
-                args.get(i + 2).and_then(|s| s.parse::<i32>().ok()),
-            ) {
-                self.cfg.screenshot_clicks.push((x, y));
-            }
+        }
+        // --dump-tree：截屏后把控件树打印到标准输出，查「现在界面上有什么、在哪」。
+        if args.iter().any(|a| a == "--dump-tree") {
+            self.cfg.screenshot_dump_tree = true;
         }
         // --drag X0 Y0 X1 Y1：截屏前合成一次左键拖拽，验证划选高亮这类拖出才成立的视觉。
         if let Some(i) = args.iter().position(|a| a == "--drag") {
@@ -4348,6 +4370,32 @@ impl AppHandler for UiHost {
         self.last_hit
     }
 
+    fn drawn_texts(&mut self) -> Vec<inspect::DrawnText> {
+        self.enter();
+        // 录一遍「控件树 + 宿主菜单」的绘制。提示与 toast 不录：它们的 paint 会推进自身
+        // 状态（显隐标记、过期计时），检视不该改变界面；它们上面也没有要点的东西。
+        let mut canvas =
+            inspect::RecordingCanvas::new(&mut self.engine, self.scale, Some(&self.tree.painting));
+        self.tree.paint_for_inspection(&mut canvas);
+        let mut texts = canvas.texts;
+        let mut canvas = inspect::RecordingCanvas::new(&mut self.engine, self.scale, None);
+        self.menu.paint(&mut canvas, &self.theme);
+        texts.append(&mut canvas.texts);
+        // 被遮住的字点不到：对话框开着时底下页面的字照样画了（在遮罩之下），按字找到它、
+        // 点下去落在遮罩上。逐个过一遍真实命中测试（菜单的字没有节点，恒算点得到）。
+        for t in &mut texts {
+            if !t.visible.is_empty() {
+                t.reachable = inspect::reachable(&self.tree, t);
+            }
+        }
+        texts
+    }
+
+    fn dump_tree(&mut self) -> String {
+        let texts = self.drawn_texts();
+        inspect::dump_tree(&self.tree, &texts)
+    }
+
     fn on_key(&mut self, ev: crate::event::KeyEvent) -> bool {
         self.enter();
         self.sync_clock();
@@ -6024,7 +6072,7 @@ mod tests {
             height: 0,
             screenshot: Some(PathBuf::from("out.png")),
             screenshot_scale: 2.0,
-            screenshot_clicks: vec![(28, 596)],
+            screenshot_clicks: vec![platform::ScreenshotClick::At(28, 596)],
             renderer: Renderer::Gpu,
             ..WindowConfig::default()
         };
@@ -6038,7 +6086,10 @@ mod tests {
             Some(std::path::Path::new("out.png"))
         );
         assert_eq!(got.screenshot_scale, 2.0);
-        assert_eq!(got.screenshot_clicks, vec![(28, 596)]);
+        assert_eq!(
+            got.screenshot_clicks,
+            vec![platform::ScreenshotClick::At(28, 596)]
+        );
         assert_eq!(got.renderer, Renderer::Gpu, "--renderer 该压过窗口那份");
 
         let sized = merge_screenshot_cfg(
@@ -8587,6 +8638,39 @@ mod tests {
             })
             .collect();
         assert_eq!(got, vec!["T:ab", "K:Enter", "T:c"]);
+    }
+
+    /// `--click` 与 `--click-on` 混写时按写的顺序回放；`--dump-tree` 开关被认出。
+    ///
+    /// 没有它时错在哪：两者若各扫一遍参数分别入列，「先点标签切页、再按坐标点页内控件」
+    /// 会被重排成先点坐标——点在切页之前的旧页面上。
+    #[test]
+    fn click_and_click_on_args_keep_source_order() {
+        use crate::platform::ScreenshotClick;
+        let args: Vec<String> = [
+            "app",
+            "--click-on",
+            "Data",
+            "--click",
+            "10",
+            "20",
+            "--click-on",
+            "OK",
+            "--dump-tree",
+        ]
+        .iter()
+        .map(|s| s.to_string())
+        .collect();
+        let app = App::new("t", 60, 60).screenshot_args(&args);
+        assert_eq!(
+            app.cfg.screenshot_clicks,
+            vec![
+                ScreenshotClick::On("Data".into()),
+                ScreenshotClick::At(10, 20),
+                ScreenshotClick::On("OK".into()),
+            ]
+        );
+        assert!(app.cfg.screenshot_dump_tree);
     }
 
     /// 键名解析：具名键、修饰前缀、Ctrl+字母，以及无法识别时不入列。

@@ -276,6 +276,13 @@ pub trait Widget {
     fn accessibility_description(&self) -> Option<String> {
         None
     }
+    /// 控件类型名（调试转储用，见 `--dump-tree`）。默认取实现类型名去掉模块路径与泛型参数，
+    /// 一般无需覆盖；同一类型分饰多角的控件可以覆盖成更具体的名字。
+    fn debug_name(&self) -> &'static str {
+        let full = std::any::type_name::<Self>();
+        let base = full.split('<').next().unwrap_or(full);
+        base.rsplit("::").next().unwrap_or(base)
+    }
     /// 内容固有尺寸（content box，不含 padding）。容器/空控件返回 ZERO。
     /// `text` 供需要测量文本的控件（如 Label）使用。
     fn measure(&self, _avail: Size, _style: &Style, _text: &mut dyn TextEngine) -> Size {
@@ -1361,6 +1368,8 @@ pub struct Tree {
     modals: Vec<(NodeId, Signal<bool>)>,
     /// 工作量计数（见 [`WorkStats`]）。
     stats: StatCells,
+    /// 正在执行 `Widget::paint` 的节点（调试检视按它把画出的字记到控件名下）。
+    pub(crate) painting: Cell<Option<NodeId>>,
     /// 测试钩子：`topmost_modal` 全树扫描的次数（见 `modal_perf_tests`）。
     #[cfg(test)]
     pub(crate) modal_scans: std::cell::Cell<u32>,
@@ -1409,6 +1418,7 @@ impl Tree {
             layout_following: RefCell::new(Vec::new()),
             modals: Vec::new(),
             stats: StatCells::default(),
+            painting: Cell::new(None),
             #[cfg(test)]
             modal_scans: std::cell::Cell::new(0),
             overlays: Vec::new(),
@@ -2154,6 +2164,26 @@ impl Tree {
         if let Some(p) = &n.presence {
             p.settle(false);
         }
+    }
+
+    /// 调试检视用的绘制：与 [`Self::paint`] 相同，但不留下绘制期的记账。
+    ///
+    /// 绘制会把有布局过渡的节点记进 `layout_following`（供下次布局比对新旧位置）；检视多画
+    /// 一遍就会重复记，让下次布局误判这些节点「正在跟随」而吞掉它们的过渡。
+    pub(crate) fn paint_for_inspection(&self, canvas: &mut dyn Canvas) {
+        let saved = self.layout_following.borrow().clone();
+        self.paint(canvas);
+        *self.layout_following.borrow_mut() = saved;
+    }
+
+    /// 此刻真在显示的锚定浮层，按层叠序（后者在上）。调试转储用。
+    pub(crate) fn showing_overlays(&self) -> Vec<NodeId> {
+        let scope = self.active_modal_scope();
+        self.overlays
+            .iter()
+            .copied()
+            .filter(|&id| self.overlay_showing_in(scope, id))
+            .collect()
     }
 
     /// 浮层是否真的在显示（逐级可见且在模态作用域内）；模态作用域由调用方给（见 [`Self::active_modal_scope`]）。
@@ -3369,8 +3399,10 @@ impl Tree {
             // 标记当前节点矩形：节点内的 anim::request_repaint 会把脏区归到此处（局部重绘用）。
             crate::anim::set_paint_rect(Some(abs));
             StatCells::bump(&self.stats.painted);
+            let outer = self.painting.replace(Some(id));
             n.widget
                 .paint(abs, content, n.focused, enabled, canvas, &n.style);
+            self.painting.set(outer);
             crate::anim::set_paint_rect(None);
 
             // 焦点环：仅在键盘导航时（focus_ring_visible）绘制，纯鼠标操作不显示。

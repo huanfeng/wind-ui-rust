@@ -69,6 +69,7 @@ cargo run --example <name> -- --screenshot out.png         # 离屏渲染存 PNG
 cargo run --example <name> -- --screenshot out.png --scale 1.5   # 验证高 DPI
 # 截屏前合成交互（验证菜单/下拉/悬停视觉）：
 #   --click X Y / --rclick X Y / --hover X Y（逻辑坐标，X 与 Y 是两个参数，不是 "X,Y"）
+#   --click-on <文字>（按界面上画着的字找控件点击，不用量坐标；可与 --click 混写、按序回放）
 #   --drag X0 Y0 X1 Y1（合成 Down→Move→Up，验证划选高亮这类拖出才成立的视觉）
 # 截屏前合成键盘（验证输入中/候选高亮/焦点归属这类只有打字才到得了的状态）：
 #   --type <text>   逐字符输入（不经平台键码映射，中文可直接打）
@@ -79,10 +80,15 @@ cargo run --example <name> -- --screenshot out.png --scale 1.5   # 验证高 DPI
 #   --size W H
 # 命中诊断：点击落空时总会打印一行（落空是无声的，截图和没点一样）；
 #   WINDUI_HITS=1 额外打印成功命中的节点与矩形
+# 控件树转储：--dump-tree 截图后把节点类型、矩形、焦点、画出的字打到标准输出
 # 每帧画像：WINDUI_PROF=1 打印耗时与工作量（layout/measure/arrange/paint/text 次数）
 ```
 
 ```bash
+# 例：先看界面上有什么，再按字点开设置窗的「标点表格」对话框
+cargo run --release --example settings -- --screenshot tree.png --dump-tree > tree.txt
+cargo run --release --example settings -- --screenshot dialog.png --click-on 标点表格
+
 # 例：把「打字过筛 → ↑↓ 选候选 → Tab 接受补全」整条键盘通路截下来
 cargo run --release --example palette -- --screenshot out.png --type para --key Down --key Tab
 ```
