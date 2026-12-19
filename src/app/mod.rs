@@ -1269,6 +1269,8 @@ impl App {
                 screenshot_keys: Vec::new(),
                 tray: None,
                 hotkeys: Vec::new(),
+                app_id: None,
+                install_desktop_entry: false,
                 start_hidden: false,
                 resident: false,
                 frameless: false,
@@ -2010,7 +2012,19 @@ impl App {
     ///
     /// **平台**：Windows 走 `RegisterHotKey`，macOS 走 Carbon `RegisterEventHotKey`
     /// （两者都不需要用户授权）。语义一致：全局生效、组合被占用则该热键静默失效、
-    /// 运行期可经 [`HotkeyHandle`] 改绑与启停。
+    /// 运行期可经 [`HotkeyHandle`] 改绑与启停。Linux X11 后端走根窗口 `GrabKey`。
+    ///
+    /// **原生 Wayland**（`WINDUI_BACKEND=wayland`）协议不许应用抓全局按键，走
+    /// xdg-desktop-portal 的 GlobalShortcuts，语义有三处不同：
+    /// - 需要 [`App::app_id`] 且系统里装有 `<app_id>.desktop`（门户凭它认应用，没有就拒绝；
+    ///   可用 [`App::install_desktop_entry`] 让 windui 补一个），否则热键不注册并打印原因。
+    /// - 首次启动时桌面弹授权框列出各热键，用户批准后才生效、此后记住。这里给的组合只是
+    ///   **建议**，最终用哪个组合由用户定（系统设置里可改）；描述文字用
+    ///   [`App::hotkey_named`] 给。
+    /// - [`HotkeyHandle::set`] 改不了组合（打印提示），`set_enabled(false)` 只是不再调用回调。
+    ///
+    /// 门户按注册顺序给各热键编号（`hotkey-0`、`hotkey-1`…）记住用户的选择，**调整注册顺序
+    /// 会让已保存的组合对错热键**——增加热键请加在末尾。
     pub fn hotkey(
         mut self,
         hotkey: crate::event::Hotkey,
@@ -2019,6 +2033,25 @@ impl App {
         self.cfg.hotkeys.push(platform::HotkeyBinding {
             hotkey,
             callback: Box::new(callback),
+            description: None,
+        });
+        self
+    }
+
+    /// 同 [`Self::hotkey`]，另带一段给用户看的用途说明（如「显示 / 隐藏主窗口」）。
+    ///
+    /// 只有原生 Wayland 用得上：GNOME / KDE 的授权框与系统设置页按它列出热键，不给时
+    /// 显示组合键文字。其它平台忽略描述，行为与 `hotkey` 完全相同。
+    pub fn hotkey_named(
+        mut self,
+        description: impl Into<String>,
+        hotkey: crate::event::Hotkey,
+        callback: impl FnMut(&mut crate::event::HotkeyCtx) + 'static,
+    ) -> Self {
+        self.cfg.hotkeys.push(platform::HotkeyBinding {
+            hotkey,
+            callback: Box::new(callback),
+            description: Some(description.into()),
         });
         self
     }
@@ -2038,10 +2071,30 @@ impl App {
         hotkey: crate::event::Hotkey,
         callback: impl FnMut(&mut crate::event::HotkeyCtx) + 'static,
     ) -> HotkeyHandle {
+        self.push_hotkey_handle(None, hotkey, Box::new(callback))
+    }
+
+    /// 同 [`Self::hotkey_handle`]，另带用途说明（见 [`Self::hotkey_named`]）。
+    pub fn hotkey_handle_named(
+        &mut self,
+        description: impl Into<String>,
+        hotkey: crate::event::Hotkey,
+        callback: impl FnMut(&mut crate::event::HotkeyCtx) + 'static,
+    ) -> HotkeyHandle {
+        self.push_hotkey_handle(Some(description.into()), hotkey, Box::new(callback))
+    }
+
+    fn push_hotkey_handle(
+        &mut self,
+        description: Option<String>,
+        hotkey: crate::event::Hotkey,
+        callback: Box<dyn FnMut(&mut crate::event::HotkeyCtx)>,
+    ) -> HotkeyHandle {
         let id = self.cfg.hotkeys.len();
         self.cfg.hotkeys.push(platform::HotkeyBinding {
             hotkey,
-            callback: Box::new(callback),
+            callback,
+            description,
         });
         HotkeyHandle {
             id,
@@ -2162,6 +2215,29 @@ impl App {
     /// 只管右键菜单（输入框编辑菜单、`on_context_menu`、标题栏系统菜单）。
     pub fn context_menu_trigger(mut self, t: crate::event::ContextMenuTrigger) -> Self {
         self.cfg.menu_trigger = t;
+        self
+    }
+
+    /// 应用标识，反向域名形式（如 `"io.github.me.MyApp"`），应与应用安装的 `.desktop`
+    /// 文件同名（不含扩展名）。不设时用可执行文件名。
+    ///
+    /// 目前只有 Linux 用到：原生 Wayland 下作窗口的 `app_id`（桌面据此把窗口对上
+    /// `.desktop`，任务栏 / Dock 显示应用名与图标），也是全局热键门户认应用的凭据
+    /// （见 [`Self::hotkey`]）。与 [`Self::single_instance`] 的 id 互不相干。
+    pub fn app_id(mut self, id: impl Into<String>) -> Self {
+        self.cfg.app_id = Some(id.into());
+        self
+    }
+
+    /// 启动时若系统里找不到 `<app_id>.desktop`，在 `~/.local/share/applications/` 写一个
+    /// 最小的（`NoDisplay=true`，不进应用菜单；`Exec` 指向当前可执行文件）。**已存在时不碰**，
+    /// 无论它在用户目录还是系统目录。仅 Linux，其它平台什么都不做。
+    ///
+    /// 原生 Wayland 下全局热键需要这个文件（见 [`Self::hotkey`]）。正式发行的应用应由安装包
+    /// 装 `.desktop`（带图标与本地化名称）；这个开关给免安装运行的程序与开发期用——它会在
+    /// 用户目录留下一个文件，故默认关闭、须显式打开。
+    pub fn install_desktop_entry(mut self) -> Self {
+        self.cfg.install_desktop_entry = true;
         self
     }
 

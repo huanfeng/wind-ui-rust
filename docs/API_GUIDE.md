@@ -1052,7 +1052,14 @@ App::new("查词", 480, 360)
 
 > **平台**：Windows 走 `RegisterHotKey`，macOS 走 Carbon `RegisterEventHotKey`，Linux 走 X11 根窗口 `GrabKey`（Wayland 会话经 XWayland 时只在本程序有焦点时生效，协议所限）——三者都**不需要用户授权**，语义一致（全局生效、组合被占用则该热键静默失效、运行期可改绑与启停）。macOS 上另两条路（`CGEventTap`、`NSEvent` 全局监听）都要用户在「系统设置 → 隐私与安全性 → 辅助功能」手动授权，且后者只能监听不能拦截，故不采用。
 >
-> **原生 Wayland 后端**（`WINDUI_BACKEND=wayland`）下全局热键**不注册**（协议刻意不让应用抓全局按键），启动时 stderr 提示一次、`App::hotkey` / `hotkey_handle` 成为空操作。兜底用法：让用户在桌面设置里把快捷键绑到「`你的应用 --toggle`」这样的命令，应用开 `App::single_instance`——第二次启动的进程把 argv 转给运行中的实例后退出，回调里按参数唤起 / 隐藏窗口即可（回调不收 ctx，变通见 §8.7）。
+> **原生 Wayland 后端**（`WINDUI_BACKEND=wayland`）协议刻意不让应用抓全局按键，热键改走 xdg-desktop-portal 的 **GlobalShortcuts**（GNOME 48+、KDE 5.27+；sway 等不支持的桌面上热键不注册、stderr 说明原因）。与另几个平台有四处不同，写常驻工具时要照顾到：
+>
+> 1. **要有应用标识与 `.desktop`**：门户凭 `App::app_id("io.github.me.App")` 认应用，且要求系统里装有同名的 `io.github.me.App.desktop`，缺了直接拒绝（不设 `app_id` 时用可执行文件名找）。正式发行由安装包装 `.desktop`；免安装运行或开发期可链 `App::install_desktop_entry()`，找不到时在 `~/.local/share/applications/` 补一个最小的（`NoDisplay`，不进菜单；已有的不碰）。
+> 2. **首次要用户批准**：第一次运行桌面弹框列出各热键，说明文字来自 `App::hotkey_named(说明, 组合, 回调)` / `hotkey_handle_named`（不给时显示组合文字）。批准后桌面记住，以后启动不再问；用户点取消则本次没有任何热键，下次启动再问。
+> 3. **组合归用户**：代码里写的组合只是建议，最终以用户在框里 / 系统设置里选的为准；桌面自己的快捷键优先（例如 Ubuntu 的 Ctrl+Alt+D 是「显示桌面」，同名热键收不到）。`HotkeyHandle::set` 改不了组合（打印一行提示），`set_enabled(false)` 只是不再调用回调。界面上别把组合写死成文字。
+> 4. **注册顺序即身份**：门户按注册顺序给热键编号（`hotkey-0`、`hotkey-1`…）记住用户的选择，调整顺序会让保存的组合对错热键，新增热键请加在末尾。
+>
+> 热键唤起已显示的窗口时，门户随按键给的激活令牌用于换焦点，窗口被别的窗口盖住也能提到前台。没有 GlobalShortcuts 的桌面上的兜底：让用户在桌面设置里把快捷键绑到「`你的应用 --toggle`」这样的命令，应用开 `App::single_instance`——第二次启动的进程把 argv 转给运行中的实例后退出，回调里按参数唤起 / 隐藏窗口即可（回调不收 ctx，变通见 §8.7）。
 
 完整示例见 `examples/hotkey.rs`。
 
@@ -3314,7 +3321,7 @@ Linux 的原生 Wayland 后端在 `wayland` feature 下（默认开），有窗�
 | 输入法（合成串内联绘制、候选窗跟随光标） | ✓ | ✓ | ✓ XIM（fcitx5 / ibus 的 XIM 前端，按 `XMODIFIERS` 连接） |
 | 触摸 / 惯性滚动 | ✓ | ✓ 系统动量 | ✗ 滚轮 / 触控板两指滚动可用，无触摸事件 |
 | 系统托盘 | ✓ | ✓ | ✓ StatusNotifierItem（X11 与原生 Wayland 后端；无托盘宿主时降级为无图标，通知照常） |
-| 全局热键（`App::hotkey` / `App::hotkey_handle`） | ✓ `RegisterHotKey` | ✓ Carbon `RegisterEventHotKey`（唯一免授权途径） | ✓ 根窗口 `GrabKey`（Wayland 下受限，见「全局热键与启动即隐藏」） |
+| 全局热键（`App::hotkey` / `App::hotkey_handle`） | ✓ `RegisterHotKey` | ✓ Carbon `RegisterEventHotKey`（唯一免授权途径） | ✓ X11 后端根窗口 `GrabKey`；原生 Wayland 走 GlobalShortcuts 门户（需 `app_id` 与 `.desktop`、首次要用户批准、组合归用户，见「全局热键与启动即隐藏」） |
 | 多窗口（`EventCtx::open_window`，见 §8.8） | ✓ | ✓ 同语义 | ✓ 同语义 |
 | 文件拖出（`platform::drag_files` / `drag_files_with`，后者可到放下时才生成文件；示例 `examples/drag_out.rs`） | ✓ | ✓ `NSDraggingSession` + 嵌套事件循环。`before_drop` 在接收方首次读取路径时调用：Finder 在松手时读，个别程序悬停时就读，此时回调会提前 | ✓ X11 后端：XDND 源端，`before_drop` 时机同 macOS；默认提议复制，`allow_move` 时按住 Shift 提议移动；指针旁有拖动图像（文件名 + 个数），光标随主题显示可复制 / 移动 / 不可放；拖动期间本程序窗口不重绘。⚠ GNOME Wayland 会话里经 XWayland 拖到原生 Wayland 窗口（Nautilus、桌面）时，Mutter 一律向接收方声明「复制 / 移动 / 询问」，同一文件系统上文件管理器会直接**移走**源文件（`allow_move=false` 也拦不住），返回值仍是 `Copy`；要保住原件就拖临时副本或用 `drag_files_with` 现生成。原生 Wayland 后端 ✗ 返回 `DragEffect::None` |
 | 文件图标（`platform::file_icon`） | ✓ `IShellItemImageFactory` | ✓ `NSWorkspace::iconForFile` | ✗ 恒返回 `None`（XDG 图标主题查找未实现） |

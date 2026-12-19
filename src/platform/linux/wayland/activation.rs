@@ -157,7 +157,7 @@ impl Wl {
         if let Some(i) = from.and_then(|k| self.idx(k)) {
             req.set_surface(&self.windows[i].surface);
         }
-        req.set_app_id(host::exe_name());
+        req.set_app_id(host::app_id());
         req.commit();
     }
 

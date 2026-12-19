@@ -10,7 +10,7 @@
 > 仅 X11 后端）都已落地。`cargo build` / `cargo test`（默认与
 > `--features gpu` 两档）/ `cargo clippy` 在 Linux 上通过。
 >
-> 尚未实现：原生 Wayland 后端下的文件拖出与全局热键、窗口模式下的 GPU 后端（见 §7.1、§8.8）。
+> 尚未实现：原生 Wayland 后端下的文件拖出、窗口模式下的 GPU 后端（见 §7.1、§8.8）。
 > 这些入口都存在且不 panic——空操作并记日志，API 形状与另两个平台一致，
 > 下游不必按平台分支。
 >
@@ -35,7 +35,7 @@
 | `Clipboard` | 独立线程拥有 `CLIPBOARD` 选区；X11 下另支持 `image/png` 图片读写（读支持 INCR；PNG 编解码在 `src/platform/clip_image.rs`），原生 Wayland 暂不支持图片 | `src/platform/linux/clipboard.rs` |
 | 文件拖入 | XDND v5 目标端 | `src/platform/linux/dnd.rs` |
 | 文件拖出 | XDND v5 源端（兼容 v3、v4）；后端被借用时自跑嵌套循环，无关事件留给主循环，拖动期间本程序窗口不重绘。拖动图像是 override-redirect 窗口（`drag_image.rs` 出图，做成背景 pixmap 免处理 Expose），偏在指针右下方以免挡住找接收方；光标经 x11rb `cursor` 特性按主题加载。GNOME Wayland 会话下经 XWayland 拖给原生 Wayland 窗口时，Mutter（`meta-xwayland-dnd.c`）把可选动作写死为复制 / 移动 / 询问，不看源端提议，文件管理器同盘默认移动、源文件会被移走，回报给源端的仍是复制——X11 源端无从约束，要靠原生 Wayland 拖出（`wl_data_source.set_actions`） | `src/platform/linux/dnd_source.rs` |
-| 全局热键 | 根窗口 `GrabKey` | `src/platform/linux/hotkey.rs` |
+| 全局热键 | X11：根窗口 `GrabKey`；原生 Wayland：GlobalShortcuts 门户（§8.8） | `src/platform/linux/hotkey.rs`、`portal_hotkeys.rs` |
 | 事件循环原语 | `poll(2)` + 唤醒 socketpair | `src/platform/linux/sys.rs` |
 | `PlatformTextEngine` | fontconfig + ttf-parser + ab_glyph_rasterizer | `src/text/linux/` |
 
@@ -273,8 +273,9 @@ XDND 往返（拖到 `drag_out` 自己的窗口上则走本地放下路径）。
 
 剩余风险（自动优先后，原本经 XWayland 正常工作、换到原生后端会变差或变化的）：
 
-- **全局热键失效**：XWayland 下 `GrabKey` 至少在本程序有焦点时生效；原生 Wayland 下不注册
-  （见 §8.4）。用了 `App::hotkey` 的应用需要文档化的兜底，或这类应用显式 `WINDUI_BACKEND=x11`。
+- **全局热键换了机制**：XWayland 下 `GrabKey` 只在本程序有焦点时生效；原生 Wayland 下走
+  GlobalShortcuts 门户（§8.8），真正全局，但要 `app_id` + `.desktop`、首次要用户批准、组合归用户。
+  没有 GlobalShortcuts 的桌面（sway 等）上热键不注册。
 - **剪贴板仅界面线程**：其它线程读写当空（XWayland 下任何线程可用）。
 - **窗口坐标 / 居中、是否最小化**：协议不提供，`centered` 无效、`minimized` 恒 false。显示器列表
   `event::monitors()` 例外：由 `xdg-output` + `wl_output` 事件得出（逻辑坐标，`screen.rs`），
@@ -552,9 +553,7 @@ libwayland，编译期不要 `-dev` 包。**不用 smithay-client-toolkit**：�
 
 应用不能设窗口坐标（`centered` 无效，由合成器摆放）；不能查询是否被最小化
 （`WindowState::minimized` 恒 false，`hide_on_minimize` 无从触发）；唤起已显示的窗口走
-`xdg-activation-v1`（§8.3「把窗口提到前台」），能否真到前台由合成器的防抢焦点策略决定。全局热键见 §8.8：不实现，启动时
-stderr 提示一次、`App::hotkey` 成为空操作；兜底是桌面设置里把快捷键绑到 `应用 --toggle` 这样
-的命令，应用开 `App::single_instance`，第二次启动的 argv 转给运行中的实例（见 API_GUIDE §5）。
+`xdg-activation-v1`（§8.3「把窗口提到前台」），能否真到前台由合成器的防抢焦点策略决定。全局热键走 GlobalShortcuts 门户，见 §8.8。
 
 ### 8.5 实测数据（weston 13 / sway 1.9 headless + pixman，release）
 
@@ -779,15 +778,30 @@ AccessDenied；门户 `Screenshot`（`interactive: false`）能出图，但**每
 
 ### 8.8 已记录、暂不实现
 
-**全局热键**（2026-09-24 决定，有用户反馈再做）。Wayland 协议刻意不让客户端抓全局按键，可选路线：
+**全局热键**：已实现（2026-12），走 xdg-desktop-portal 的 `GlobalShortcuts`
+（`portal_hotkeys.rs`）。当初设想的「自写最小同步 D-Bus 客户端」作废：托盘已引入 zbus，直接复用其
+阻塞 API，与托盘同样的专职线程 + 唤醒管道模型。GNOME 50 上实测、决定了实现形状的门户行为：
 
-- **兜底（零代码，现在就能用）**：用户在桌面设置里把快捷键绑到 `myapp --toggle`，单实例转发
-  （`App::single_instance` 把第二次启动的 argv 转给运行中实例）送达应用。用法写在 API_GUIDE §5
-  与 §8.4。
-- **首选实现**：xdg-desktop-portal `GlobalShortcuts`（KDE 5.27+、GNOME 48+、Hyprland；sway 无）。
-  不引 `zbus` / `ashpd`（体量大且异步），自写最小同步 D-Bus 客户端（EXTERNAL 认证 + 方法调用 +
-  信号匹配 + 必要的序列化），其 fd 并入现有 `poll` 循环。首次使用会弹系统授权框。
-- 排除：合成器私有协议（太碎）、读 `/dev/input`（需 input 组，等同键盘记录器）。
+- 非沙盒应用须先 `org.freedesktop.host.portal.Registry.Register(app_id)`，否则一切请求被拒
+  （`An app id is required`）；`app_id` 必须有同名 `.desktop`，否则登记失败（`App info not found`）。
+  于是有了 `App::app_id` 与可选的 `App::install_desktop_entry`。
+- 首次 `BindShortcuts` 弹授权框（描述来自 `hotkey_named`，组合来自 `preferred_trigger`，按 XDG
+  快捷键规范写成 `CTRL+ALT+w`）。批准后存进 dconf
+  `/org/gnome/settings-daemon/global-shortcuts/<app_id>/shortcuts`，以后启动直接生效不再弹框；
+  已批准热键的 `preferred_trigger` 之后再改会被忽略，组合归用户在系统设置里改。
+- 一个会话只能绑定一次（第二次返回 2）；新会话里出现新 id 会重新弹框，用户取消（也返回 2）则整个
+  会话一个热键都没有。所以运行期不重绑：`HotkeyHandle::set` 只打印提示，`set_enabled(false)` 只是
+  不调回调。
+- 按下发 `Activated`、松开发 `Deactivated`，选项里都带 `activation_token`；我们只用前者，令牌在
+  这次回调期间可用，唤起已显示的窗口时拿它换焦点（被盖住的窗口也能提到前台，实测）。
+- 桌面自己的快捷键优先：Ubuntu 上 Ctrl+Alt+D 是「显示桌面」，同名热键根本到不了门户。
+- 验证办法：§8.9 的无 root 界面驱动点授权框、`combo ctrl+alt+x` 注入组合键；
+  `busctl --user monitor --match "interface=org.freedesktop.portal.GlobalShortcuts"` 看信号；模拟用户
+  改组合可直接 `dconf write` 上面那个键。
+
+兜底（没有 GlobalShortcuts 的桌面，如 sway）：用户在桌面设置里把快捷键绑到 `myapp --toggle`，单实例
+转发（`App::single_instance` 把第二次启动的 argv 转给运行中实例）送达应用。排除过的路线：合成器
+私有协议（太碎）、读 `/dev/input`（需 input 组，等同键盘记录器）。
 
 **非界面线程访问剪贴板**（2026-09-30 决定，有用户反馈再做）。方案与不做的理由见 §8.3「已知
 限制：剪贴板仅界面线程可用」。

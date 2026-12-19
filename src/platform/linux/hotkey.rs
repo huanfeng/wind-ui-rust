@@ -7,7 +7,7 @@
 //! 开着数字锁时按下去的是「Ctrl+Alt+Mod2+K」，匹配不上。
 //!
 //! Wayland 会话下经 XWayland 抓键只在 X 客户端有焦点时生效（合成器不把全局按键交给
-//! XWayland）——那是协议层面的限制，需要走 xdg-desktop-portal 的 GlobalShortcuts。
+//! XWayland）——那是协议层面的限制；原生 Wayland 后端走门户，见 `portal_hotkeys`。
 
 use x11rb::protocol::xproto::{ConnectionExt as _, GrabMode, ModMask, Window};
 use x11rb::rust_connection::RustConnection;

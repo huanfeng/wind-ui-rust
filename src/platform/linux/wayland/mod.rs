@@ -71,6 +71,7 @@ use wayland_protocols::xdg::xdg_output::zv1::client::{
 };
 
 use super::host::{self, ClickTracker, Intervals, LinuxWake, Requests};
+use super::portal_hotkeys::PortalHotkeys;
 use super::tray_sni::{Bus, TrayHost};
 use crate::event::{CursorShape, WindowOp};
 use crate::geometry::{Color, Rect};
@@ -273,12 +274,8 @@ pub(super) fn run_windowed(
     if cfg.renderer.requires_gpu() {
         eprintln!("[windui] Renderer::Gpu 在 Linux 后端尚不可用，改用软件渲染");
     }
-    if !std::mem::take(&mut cfg.hotkeys).is_empty() {
-        eprintln!(
-            "[windui] Wayland 不允许应用抓取全局按键，全局热键未注册；可在桌面设置里把快捷键绑到 \
-             `应用 --参数`，经单实例转发送达（见 docs/LINUX_PORTING.md）"
-        );
-    }
+    // 全局热键走桌面门户（`portal_hotkeys`）：Wayland 不许应用自己抓全局按键。
+    let hotkey_bindings = std::mem::take(&mut cfg.hotkeys);
     let forced_scale = std::env::var("WINDUI_SCALE")
         .ok()
         .and_then(|v| v.parse::<f64>().ok())
@@ -292,7 +289,7 @@ pub(super) fn run_windowed(
         next_key: 1,
         main: 0,
         upload_buf: Vec::new(),
-        hotkey_warned: false,
+        hotkeys: None,
         pointer: None,
         keyboard: None,
         alt_down: false,
@@ -306,10 +303,13 @@ pub(super) fn run_windowed(
         tray: None,
         app_intervals: Intervals::new(Vec::new(), Instant::now()),
         quit: false,
-        tray_token: None,
+        ext_token: None,
     };
     if let Some(t) = cfg.tray.take() {
         wl.tray = Some(TrayHost::install(t, &Bus::Session));
+    }
+    if !hotkey_bindings.is_empty() {
+        wl.hotkeys = Some(PortalHotkeys::install(host::app_id(), hotkey_bindings));
     }
     if cfg.resident {
         wl.app_intervals = Intervals::new(crate::app::app_interval_durations(), Instant::now());
@@ -595,7 +595,8 @@ struct Wl {
     main: u32,
     /// 上屏转换缓冲（复用，容量有上限，见 `shm.rs`）。
     upload_buf: Vec<u8>,
-    hotkey_warned: bool,
+    /// 全局热键（桌面门户）；没注册热键时为 `None`。
+    hotkeys: Option<PortalHotkeys>,
     pointer: Option<Ptr>,
     keyboard: Option<Kbd>,
     /// Alt 是否已按着（`host::translate_key` 用）。
@@ -620,9 +621,10 @@ struct Wl {
     app_intervals: Intervals,
     /// 托盘「退出」/ `TrayHandle::quit` 已请求退出。
     quit: bool,
-    /// 处理这一批托盘事件期间可用的激活令牌（托盘宿主随点击交来，见 `tray_sni`）：
-    /// 回调里唤起已显示的窗口时用它，合成器才肯给焦点。批处理完即清。
-    tray_token: Option<String>,
+    /// 处理一批托盘事件 / 一次热键期间可用的激活令牌（托盘宿主随点击交来，见 `tray_sni`；
+    /// 热键门户随 `Activated` 给出，见 `portal_hotkeys`）：回调里唤起已显示的窗口时用它，
+    /// 合成器才肯给焦点。处理完即清。
+    ext_token: Option<String>,
 }
 
 impl Wl {
@@ -808,15 +810,15 @@ impl Wl {
             w.needs_paint = true;
         }
         if w.role.is_some() {
-            // 已显示：提到前台（`activation.rs`，异步）。托盘点击带来的令牌优先。
-            let token = self.tray_token.take();
+            // 已显示：提到前台（`activation.rs`，异步）。托盘点击 / 热键带来的令牌优先。
+            let token = self.ext_token.take();
             self.activate(key, token);
             return;
         }
         let xdg = self.g.wm_base.get_xdg_surface(&w.surface, &self.qh, key);
         let top = xdg.get_toplevel(&self.qh, key);
         top.set_title(w.title.clone());
-        top.set_app_id(host::exe_name());
+        top.set_app_id(host::app_id());
         if let Some(p) = &parent {
             top.set_parent(Some(p));
         }
@@ -1034,6 +1036,12 @@ impl Wl {
     /// 跨窗口脏标记。对应 X11 后端的同名函数。
     fn apply_app_effects(&mut self, repaint: bool) {
         self.apply_tray_ops();
+        let ops = crate::app::take_app_hotkey_ops();
+        if let Some(hk) = &mut self.hotkeys {
+            for (id, op) in ops {
+                hk.apply(id, op);
+            }
+        }
         let main = self.main;
         self.run_callback_window_requests(main);
         let dirty = crate::signal::take_cross_window_dirty();
@@ -1076,6 +1084,26 @@ impl Wl {
         self.quit = true;
     }
 
+    /// 跑命中的全局热键回调：窗口意图落到主窗，开 / 关窗请求照常消费（同 X11 的
+    /// `on_hotkey`）。门户给的激活令牌在这一次回调期间可用，热键唤起已显示的窗口时拿它换焦点。
+    fn process_hotkeys(&mut self) {
+        let Some(hk) = &mut self.hotkeys else { return };
+        let fired = hk.take_fired();
+        if fired.is_empty() {
+            return;
+        }
+        let main = self.main;
+        for a in fired {
+            self.ext_token = a.token;
+            if let Some(op) = a.op {
+                self.apply_window_op(main, op);
+            }
+            self.run_callback_window_requests(main);
+            self.ext_token = None;
+        }
+        self.apply_app_effects(false);
+    }
+
     /// 跑托盘 / 菜单事件的回调并执行它们排的意图。
     fn process_tray(&mut self) {
         let Some(t) = &mut self.tray else { return };
@@ -1084,7 +1112,7 @@ impl Wl {
         if actions.is_empty() {
             return;
         }
-        self.tray_token = token;
+        self.ext_token = token;
         for a in actions {
             if !self.run_tray_action(a) {
                 break;
@@ -1094,7 +1122,7 @@ impl Wl {
             self.apply_app_effects(false);
         }
         // 没用上的令牌不留到下一次：它属于这一次点击。
-        self.tray_token = None;
+        self.ext_token = None;
     }
 
     /// 执行一条托盘意图；返回 false 表示应丢弃其后的意图（退出）。
@@ -1352,8 +1380,9 @@ impl Wl {
                     let repaint = crate::app::drain_app_channels();
                     self.apply_app_effects(repaint);
                 }
-                // 托盘 / 菜单事件：D-Bus 线程写完事件才写唤醒管道，所以到这里必能取到。
+                // 托盘 / 菜单事件与全局热键：D-Bus 线程写完事件才写唤醒管道，到这里必能取到。
                 self.process_tray();
+                self.process_hotkeys();
             }
             if self.quit {
                 let _ = queue.flush();
@@ -1767,8 +1796,10 @@ impl Wl {
             self.apply_cursor();
         }
         self.ime_update(key, ime_caret);
-        if !hotkey_ops.is_empty() && !std::mem::replace(&mut self.hotkey_warned, true) {
-            eprintln!("[windui] Wayland 下全局热键不可用，运行期热键增删被忽略");
+        if let Some(hk) = &mut self.hotkeys {
+            for (id, op) in hotkey_ops {
+                hk.apply(id, op);
+            }
         }
         if let Some(op) = op {
             self.apply_window_op(key, op);

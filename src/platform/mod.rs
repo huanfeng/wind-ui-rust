@@ -754,6 +754,10 @@ fn child_screenshot_path(base: &Path, idx: usize) -> PathBuf {
 pub struct HotkeyBinding {
     pub hotkey: crate::event::Hotkey,
     pub callback: Box<dyn FnMut(&mut crate::event::HotkeyCtx)>,
+    /// 给用户看的用途说明（[`App::hotkey_named`](crate::app::App::hotkey_named)）。
+    /// 只有原生 Wayland 用到：GNOME / KDE 的授权框与系统设置页按它列出热键；`None`
+    /// 时用组合键文字代替。其它平台忽略。
+    pub description: Option<String>,
 }
 
 /// 窗口配置（平台无关）。由 `App` 构建器组装，交各平台后端的 `run` 消费。
@@ -842,6 +846,12 @@ pub struct WindowConfig {
     pub tray: Option<Tray>,
     /// 全局热键绑定（空=不注册）。窗口创建后注册，窗口销毁时自动注销。
     pub hotkeys: Vec<HotkeyBinding>,
+    /// 应用标识（反向域名，如 `io.github.me.App`，见 [`App::app_id`](crate::app::App::app_id)）。
+    /// `None` 时平台层用可执行文件名。
+    pub app_id: Option<String>,
+    /// 启动时若找不到 `<app_id>.desktop` 就写一个最小的（仅 Linux，见
+    /// [`App::install_desktop_entry`](crate::app::App::install_desktop_entry)）。
+    pub install_desktop_entry: bool,
     /// 启动即隐藏：窗口创建后不显示，交由托盘或全局热键唤起。
     ///
     /// 无托盘图标也无热键时启用此项，用户将**永远看不到窗口**——故 `App::start_hidden`
@@ -1089,6 +1099,8 @@ impl Default for WindowConfig {
             screenshot_keys: Vec::new(),
             tray: None,
             hotkeys: Vec::new(),
+            app_id: None,
+            install_desktop_entry: false,
             start_hidden: false,
             resident: false,
             frameless: false,

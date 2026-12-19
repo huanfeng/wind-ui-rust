@@ -479,8 +479,24 @@ pub(super) fn translate_key(
     out
 }
 
-/// 可执行文件名（不含扩展名），取不到时为 `windui`。X11 的 `WM_CLASS` 与 Wayland 的
-/// `app_id` 都用它：桌面据此把窗口归组、匹配 .desktop 文件。
+/// 应用标识：`App::app_id` 给了就用它，否则可执行文件名。Wayland 的窗口 `app_id`、激活
+/// 令牌与全局热键门户用它（桌面据此对上 `.desktop`）；X11 的 `WM_CLASS` 仍用可执行文件名，
+/// 免得已有 `.desktop` 里的 `StartupWMClass` 对不上。
+pub(super) fn app_id() -> String {
+    APP_ID.get().cloned().unwrap_or_else(exe_name)
+}
+
+/// 进程级的应用标识，`run` 开头设一次（一个进程只有一个 `App`）。
+static APP_ID: std::sync::OnceLock<String> = std::sync::OnceLock::new();
+
+pub(super) fn set_app_id(id: Option<&str>) {
+    if let Some(id) = id.map(str::trim).filter(|s| !s.is_empty()) {
+        let _ = APP_ID.set(id.to_string());
+    }
+}
+
+/// 可执行文件名（不含扩展名），取不到时为 `windui`。X11 的 `WM_CLASS` 用它，也是
+/// [`app_id`] 没设时的回退：桌面据此把窗口归组、匹配 .desktop 文件。
 pub(super) fn exe_name() -> String {
     std::env::current_exe()
         .ok()

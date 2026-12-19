@@ -25,12 +25,15 @@
 //!
 //! - `tray_sni` / `notify`：系统托盘（StatusNotifierItem + dbusmenu）与桌面通知
 //!   （`org.freedesktop.Notifications`），走会话总线；X11 与原生 Wayland 后端共用。
+//! - `portal_hotkeys`：原生 Wayland 的全局热键（xdg-desktop-portal GlobalShortcuts）；
+//!   `desktop_entry`：门户要求的 `.desktop` 查找与按需写入。
 //!
 //! 尚未实现（调用处均为空操作并记日志，API 形状与其它平台一致，下游不必分支）：
-//! GPU 后端；原生 Wayland 后端下的文件拖出与全局热键。
+//! GPU 后端；原生 Wayland 后端下的文件拖出。
 //! 现状与路线见 `docs/LINUX_PORTING.md`。
 
 pub mod clipboard;
+mod desktop_entry;
 mod dnd;
 mod dnd_source;
 mod drag_image;
@@ -40,6 +43,8 @@ mod hotkey;
 mod ime;
 mod keys;
 mod notify;
+#[cfg(feature = "wayland")]
+mod portal_hotkeys;
 pub(crate) mod screen;
 pub(crate) mod startup;
 pub(crate) mod sys;
@@ -73,6 +78,14 @@ pub(crate) fn run(
     if let Some(si) = &single {
         if !crate::single_instance::arbitrate(&si.app_id) {
             return true;
+        }
+    }
+    host::set_app_id(cfg.app_id.as_deref());
+    if cfg.install_desktop_entry {
+        match desktop_entry::ensure(&host::app_id(), &cfg.title) {
+            Ok(Some(p)) => log::info!("写入了 {}", p.display()),
+            Ok(None) => {}
+            Err(e) => eprintln!("[windui] 写 {}.desktop 失败：{e}", host::app_id()),
         }
     }
     let forced = std::env::var("WINDUI_BACKEND").ok();

@@ -13,6 +13,11 @@
 //!
 //! 热键由系统事件驱动投递（win32 `RegisterHotKey` / macOS Carbon `RegisterEventHotKey`，
 //! 两者都不需要用户授权），空闲时仍阻塞在事件循环里——**零 CPU 占用**。
+//!
+//! 原生 Wayland（`WINDUI_BACKEND=wayland`）下热键走桌面门户：首次运行桌面会弹框请你批准
+//! 两个热键（框里的说明文字来自 `hotkey_named`），组合以你在框里 / 系统设置里选的为准，
+//! 「改绑」按钮在那里不生效。门户要凭 `app_id` 找到同名 `.desktop`，示例用
+//! `install_desktop_entry` 在找不到时补一个最小的。
 
 use windui::prelude::*;
 
@@ -34,20 +39,28 @@ fn main() {
 
     let mut app = App::new("全局热键", 420, 300)
         .icon(brand_icon())
+        .app_id("io.github.windui.examples.Hotkey")
+        .install_desktop_entry()
         .tray(tray)
         .start_hidden()
         // ESC 与标题栏 × 均隐藏而非退出——常驻工具里「关闭」的意思是「收起来」。
         .hide_on_close()
-        .hotkey(Hotkey::new(Key::Char('H')).ctrl().alt(), |ctx| {
-            ctx.hide_window()
-        });
+        .hotkey_named(
+            "隐藏窗口",
+            Hotkey::new(Key::Char('H')).ctrl().alt(),
+            |ctx| ctx.hide_window(),
+        );
 
     // 运行期可改绑的唤起热键：hotkey_handle 返回句柄，克隆进任意控件回调。
-    let show_hk = app.hotkey_handle(Hotkey::new(Key::Char('D')).ctrl().alt(), move |ctx| {
-        hits.set(hits.get() + 1);
-        hits_text.set(format!("热键唤起次数：{}", hits.get()));
-        ctx.show_window();
-    });
+    let show_hk = app.hotkey_handle_named(
+        "唤起窗口",
+        Hotkey::new(Key::Char('D')).ctrl().alt(),
+        move |ctx| {
+            hits.set(hits.get() + 1);
+            hits_text.set(format!("热键唤起次数：{}", hits.get()));
+            ctx.show_window();
+        },
+    );
     // 主题运行期句柄：切暗色 / 局部改强调色都走它。
     let th = app.theme_handle();
 
