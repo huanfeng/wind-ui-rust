@@ -9,6 +9,10 @@
 //!
 //! 收到的文件按 `[exe, path…]` 拼成 argv 交给单实例的主线程通路（`deliver_argv`），
 //! 对应用而言就是「被带参数再次启动」，复用 `App::single_instance` 的 `on_second`。
+//!
+//! delegate 实现了这个方法，AppKit 在 `finishLaunching` 里连 `GURL`（自定义 URL scheme）
+//! 也一并接管，覆盖 `url_scheme` 先装的 Carbon 处理器，链接同样只会送到这里。所以非文件
+//! URL 也得在这里处理：每个按 `[exe, url]` 单独投递，与 `url_scheme` 的投递形状一致。
 
 use objc2::rc::Retained;
 use objc2::runtime::{NSObject, NSObjectProtocol, ProtocolObject};
@@ -27,25 +31,40 @@ define_class!(
     unsafe impl NSApplicationDelegate for AppDelegate {
         #[unsafe(method(application:openURLs:))]
         fn application_open_urls(&self, _application: &NSApplication, urls: &NSArray<NSURL>) {
-            let paths: Vec<String> = (0..urls.count())
-                .map(|i| urls.objectAtIndex(i))
-                .filter(|u| u.isFileURL())
-                .filter_map(|u| u.path())
-                .map(|p| p.to_string())
-                .collect();
-            if paths.is_empty() {
-                return;
+            let mut paths = Vec::new();
+            let mut links = Vec::new();
+            for u in (0..urls.count()).map(|i| urls.objectAtIndex(i)) {
+                if u.isFileURL() {
+                    if let Some(p) = u.path() {
+                        paths.push(p.to_string());
+                    }
+                } else if let Some(s) = u.absoluteString() {
+                    links.push(s.to_string());
+                }
             }
             let exe = std::env::current_exe()
                 .map(|p| p.to_string_lossy().into_owned())
                 .unwrap_or_default();
-            let mut argv = Vec::with_capacity(paths.len() + 1);
-            argv.push(exe);
-            argv.extend(paths);
-            crate::single_instance::deliver_argv(argv);
+            for argv in split_argv(&exe, paths, links) {
+                crate::single_instance::deliver_argv(argv);
+            }
         }
     }
 );
+
+/// 把一次 `openURLs` 拆成要投递的 argv：文件合成一条 `[exe, path…]`，每个链接单独一条
+/// `[exe, url]`（应用按「一次启动一个链接」解析，合在一起后面的会被当成多余参数丢掉）。
+fn split_argv(exe: &str, paths: Vec<String>, links: Vec<String>) -> Vec<Vec<String>> {
+    let mut out = Vec::with_capacity(links.len() + 1);
+    if !paths.is_empty() {
+        let mut argv = Vec::with_capacity(paths.len() + 1);
+        argv.push(exe.to_owned());
+        argv.extend(paths);
+        out.push(argv);
+    }
+    out.extend(links.into_iter().map(|l| vec![exe.to_owned(), l]));
+    out
+}
 
 /// 装上 delegate。**须在 `app.run()` 之前**：冷启动时的 `odoc` 在 `finishLaunching` 期间
 /// 派发，那时 delegate 必须已经就位。NSApplication 对 delegate 是弱引用，返回值要由调用方
@@ -54,4 +73,32 @@ pub(crate) fn install(mtm: MainThreadMarker, app: &NSApplication) -> Retained<NS
     let delegate: Retained<AppDelegate> = unsafe { msg_send![AppDelegate::alloc(mtm), init] };
     app.setDelegate(Some(ProtocolObject::from_ref(&*delegate)));
     delegate.into_super()
+}
+
+#[cfg(test)]
+mod tests {
+    use super::split_argv;
+
+    /// 链接混在文件里时：文件合成一条，每个链接各自一条，不会被拼进文件那条当多余参数。
+    #[test]
+    fn links_are_delivered_one_per_argv() {
+        let out = split_argv(
+            "/app",
+            vec!["/a.wpkg".into(), "/b.wpkg".into()],
+            vec!["myapp://x".into(), "myapp://y".into()],
+        );
+        assert_eq!(
+            out,
+            vec![
+                vec!["/app".to_string(), "/a.wpkg".into(), "/b.wpkg".into()],
+                vec!["/app".to_string(), "myapp://x".into()],
+                vec!["/app".to_string(), "myapp://y".into()],
+            ]
+        );
+    }
+
+    #[test]
+    fn nothing_to_deliver_when_empty() {
+        assert!(split_argv("/app", vec![], vec![]).is_empty());
+    }
 }

@@ -2812,6 +2812,8 @@ pub(crate) fn run_windowed(
         // 自定义 URL scheme（`myapp://…`）与二次实例共用 on_second，故与它同一处安装。
         // **必须在事件循环起来之前**：由链接拉起的那一次启动，Apple Event 已排在队列里，
         // 装晚了就直接丢掉（表现为「第一次点链接没反应，第二次才行」）。
+        // 下面装了 open_files 的 delegate 后，AppKit 会在 finishLaunching 接管 GURL，链接改由
+        // delegate 的 openURLs 投递；这里的 Carbon 处理器只在没装 delegate 时起作用。
         super::url_scheme::install();
     }
     // 关联文件的打开事件（Finder 双击 / 打开方式 / 拖到 Dock）同样走 on_second，没开单实例
