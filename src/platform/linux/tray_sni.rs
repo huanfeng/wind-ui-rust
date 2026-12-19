@@ -255,6 +255,10 @@ struct SniState {
 struct Shared {
     events: Mutex<VecDeque<TrayEvent>>,
     state: Mutex<SniState>,
+    /// 托盘宿主在 `Activate` 之前经 `ProvideXdgActivationToken` 交来的激活令牌（GNOME 的
+    /// AppIndicator 扩展、KDE Plasma 会给）。它由用户这次点击换来，Wayland 合成器凭它才肯把
+    /// 焦点交给已显示的窗口；我们自己申请的令牌没有点击凭据，窗口被盖住时会被拒。
+    activation_token: Mutex<Option<String>>,
 }
 
 impl Shared {
@@ -277,6 +281,12 @@ struct Item {
 impl Item {
     fn activate(&self, _x: i32, _y: i32) {
         self.shared.push(TrayEvent::Left);
+    }
+    /// 紧接着的 `Activate` 要用的激活令牌。只存不唤醒：`Activate` 随后就到，由它唤醒。
+    fn provide_xdg_activation_token(&self, token: String) {
+        if let Ok(mut t) = self.shared.activation_token.lock() {
+            *t = Some(token);
+        }
     }
     // 中键 / 右键：宿主按 `Menu` 属性自己弹菜单，无需我们响应。
     fn secondary_activate(&self, _x: i32, _y: i32) {}
@@ -539,6 +549,7 @@ impl TrayHost {
                 menu: menu_entries(&tray.items),
                 revision: 1,
             }),
+            activation_token: Mutex::new(None),
         });
         let service = format!(
             "org.kde.StatusNotifierItem-{}-{}",
@@ -564,6 +575,16 @@ impl TrayHost {
             ),
             service,
         }
+    }
+
+    /// 取走托盘宿主交来的激活令牌（见 `Shared::activation_token`）。在 [`poll_actions`]
+    /// 之前取：令牌与随后的 `Activate` 是同一次点击。
+    ///
+    /// [`poll_actions`]: Self::poll_actions
+    // X11 后端用不上（它的唤起不靠令牌），只有 Wayland 后端调用。
+    #[cfg_attr(not(feature = "wayland"), allow(dead_code))]
+    pub(super) fn take_activation_token(&mut self) -> Option<String> {
+        self.shared.activation_token.lock().ok()?.take()
     }
 
     /// 取走 D-Bus 线程攒下的事件，在 UI 线程跑对应回调，返回它们排的意图。

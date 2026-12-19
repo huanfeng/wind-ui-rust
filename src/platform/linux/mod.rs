@@ -24,10 +24,10 @@
 //! - 文字渲染见 `crate::text::linux`。
 //!
 //! - `tray_sni` / `notify`：系统托盘（StatusNotifierItem + dbusmenu）与桌面通知
-//!   （`org.freedesktop.Notifications`），走会话总线；仅 X11 后端接入（见 `docs/LINUX_PORTING.md`）。
+//!   （`org.freedesktop.Notifications`），走会话总线；X11 与原生 Wayland 后端共用。
 //!
 //! 尚未实现（调用处均为空操作并记日志，API 形状与其它平台一致，下游不必分支）：
-//! 文件拖出、GPU 后端；原生 Wayland 后端下的托盘与零窗口常驻（常驻模式固定走 X11 / XWayland）。
+//! GPU 后端；原生 Wayland 后端下的文件拖出与全局热键。
 //! 现状与路线见 `docs/LINUX_PORTING.md`。
 
 pub mod clipboard;
@@ -88,12 +88,7 @@ pub(crate) fn run(
         ),
         None => {}
     }
-    // 常驻（零窗口）模式与托盘目前只接入了 X11 后端：Wayland 会话经 XWayland 运行。
-    if choice == Choice::Wayland && cfg.resident {
-        eprintln!(
-            "[windui] 常驻模式暂只支持 X11 后端，忽略 WINDUI_BACKEND=wayland（经 XWayland 运行）"
-        );
-    } else if choice == Choice::Wayland {
+    if choice == Choice::Wayland {
         #[cfg(feature = "wayland")]
         match wayland::connect() {
             Ok(session) => {
@@ -117,8 +112,16 @@ pub(crate) fn tray_supported() -> bool {
     tray_sni::supported_on(&tray_sni::Bus::Session)
 }
 
-/// 此刻能否连上 X 显示（常驻模式只走 X11，Wayland 会话经 XWayland）。连上即断开。
+/// 此刻能否跑常驻模式：按 `run` 同一套规则选后端——点名 Wayland 且连得上合成器即可，
+/// 否则看能否连上 X 显示（Wayland 会话经 XWayland）。连上即断开。
 pub(crate) fn resident_available() -> bool {
+    let forced = std::env::var("WINDUI_BACKEND").ok();
+    let (choice, _) = choose_backend(forced.as_deref(), cfg!(feature = "wayland"));
+    #[cfg(feature = "wayland")]
+    if choice == Choice::Wayland && wayland::connect().is_ok() {
+        return true;
+    }
+    let _ = choice;
     x11::can_connect(None)
 }
 

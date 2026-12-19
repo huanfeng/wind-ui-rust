@@ -10,7 +10,7 @@
 > 仅 X11 后端）都已落地。`cargo build` / `cargo test`（默认与
 > `--features gpu` 两档）/ `cargo clippy` 在 Linux 上通过。
 >
-> 尚未实现：原生 Wayland 后端下的文件拖出、窗口模式下的 GPU 后端、原生 Wayland 后端下的托盘与常驻（见 §7.1）。
+> 尚未实现：原生 Wayland 后端下的文件拖出与全局热键、窗口模式下的 GPU 后端（见 §7.1、§8.8）。
 > 这些入口都存在且不 panic——空操作并记日志，API 形状与另两个平台一致，
 > 下游不必按平台分支。
 >
@@ -192,7 +192,7 @@ XDND 往返（拖到 `drag_out` 自己的窗口上则走本地放下路径）。
 
 ### 7.1 系统托盘、桌面通知与零窗口常驻
 
-代码：`platform/linux/tray_sni.rs`（托盘）、`notify.rs`（通知），事件循环接入在 `x11.rs`。
+代码：`platform/linux/tray_sni.rs`（托盘）、`notify.rs`（通知），事件循环接入在 `x11.rs` 与 `wayland/mod.rs`。
 
 - **协议**：`org.kde.StatusNotifierItem`（图标走 `IconPixmap`，ARGB32 网络字节序）+
   `com.canonical.dbusmenu`（右键菜单，宿主自己画；勾选 / 禁用 / 分隔线 / 动态刷新）；
@@ -218,10 +218,25 @@ XDND 往返（拖到 `drag_out` 自己的窗口上则走本地放下路径）。
   `NameOwnerChanged(arg0 = org.kde.StatusNotifierWatcher)`；Watcher 在场（含启动时已在、
   晚启动、重启、直接易手）就重新 `RegisterStatusNotifierItem`。可用性翻转经
   `Tray::on_availability_changed` 回到 UI 线程。启动路径不做同步 D-Bus 往返。
-- **已知限制**：`on_double_click` 在 SNI 里没有对应事件（不触发）；仅 X11 后端接入——
-  `WINDUI_BACKEND=wayland` 下窗口模式的托盘被忽略，常驻模式固定走 X11（经 XWayland）；无
-  `DISPLAY` 时常驻模式起不来：`run_resident()` 返回 `false`，启动前可用
-  `platform::resident_available()` 探测。
+- **两个后端共用**：SNI 只走 D-Bus，与显示协议无关，X11 与原生 Wayland 后端装的是同一个
+  `TrayHost`，各自在唤醒管道醒来时取托盘事件、每轮末尾落地运行期托盘意图。常驻（零窗口）
+  模式两个后端都支持；`platform::resident_available()` 按 `run` 同一套规则选后端再探测
+  （点名 Wayland 且连得上合成器即可，否则看能否连上 X 显示），都连不上时 `run_resident()`
+  返回 `false`。GNOME 50 Wayland（AppIndicator 扩展）上验过：注册进 Watcher、左键开窗 / 唤起
+  且窗口拿到焦点（configure 带 activated）、隐藏 / 显示、勾选项状态刷新、通知、「退出」后图标移除、
+  常驻模式单例不多开与经 `App::channel` 退出。
+- **激活令牌**：实现了 SNI 的 `ProvideXdgActivationToken`。GNOME 的 AppIndicator 扩展与 KDE
+  Plasma 在 `Activate` 之前会交来一个由这次点击换来的令牌，Wayland 后端在处理这批托盘事件时用
+  它唤起已显示的窗口；我们自己申请的令牌不带点击凭据，窗口被别的窗口盖住时 GNOME 会拒（实测）。
+  菜单项点击（dbusmenu `Event`）没有令牌通道，从菜单「显示窗口」唤起被盖住的窗口仍可能只得到
+  「已就绪」提示。X11 后端不需要令牌。GNOME 50 上用真实点击验过：窗口被终端盖住后双击托盘，
+  合成器收下扩展给的令牌，窗口提到前台且 configure 带 activated。
+- **GNOME 的点击约定**：AppIndicator 扩展在托盘带菜单时，左键**单击弹菜单、双击才调
+  `Activate`**（即 `on_left_click`），中键调 `SecondaryActivate`；它不看 `ItemIsMenu`。KDE 按
+  `ItemIsMenu = false` 让单击走 `Activate`。需要「单击就唤起」的应用在 GNOME 上做不到，菜单里
+  放一项「显示窗口」兜底。
+- **已知限制**：`on_double_click` 在 SNI 里没有对应事件（不触发）。GNOME 锁屏期间会停用扩展，
+  托盘宿主随之消失（解锁后由 Watcher 监视线程重新登记）。
 - **测试**：纯函数（像素格式、布局）与降级路径不需要总线；协议往返测试起私有
   `dbus-daemon --session`（本机没有该可执行文件时这几条测试打印「跳过」并直接返回）。
 
@@ -271,7 +286,7 @@ XDND 往返（拖到 `drag_out` 自己的窗口上则走本地放下路径）。
   拿令牌换焦点（§8.3）。合成器的防抢焦点策略决定成不成：令牌来自桌面启动器或本应用近期输入时
   一般会给焦点；两者都没有时合成器多半只把窗口标成「需要注意」（GNOME 弹「已就绪」通知），
   不像 XWayland 下那样直接到前台。
-- **文件拖出**：X11 后端已有、原生 Wayland 后端还没有，切换默认后端前要补上。**primary selection（中键粘贴）、系统托盘** 在两条路上都没有，不算回退。
+- **文件拖出**：X11 后端已有、原生 Wayland 后端还没有，切换默认后端前要补上。**primary selection（中键粘贴）** 在两条路上都没有，不算回退。
 - 默认后端一变，所有下游应用同时换路径：建议先在 CHANGELOG 里公告一个版本，留出
   `WINDUI_BACKEND=x11` 作为逃生口。
 
@@ -490,7 +505,7 @@ libwayland，编译期不要 `-dev` 包。**不用 smithay-client-toolkit**：�
     内容区随标题栏的有无伸缩（`csd::rebar`），最大化 / 平铺时不超出合成器配置的尺寸。
 - **把窗口提到前台**（`activation.rs`，`xdg-activation-v1`）：Wayland 不许应用自己抢焦点，得拿
   激活令牌换。已显示的窗口要提到前台时（单实例二次启动、`Window::single` 同键再开、`WindowOp::Show`、
-  点被模态挡住的父窗时唤出模态子窗；Linux 没有系统托盘，托盘那条路不存在）：
+  点被模态挡住的父窗时唤出模态子窗、托盘回调唤起已显示的窗口）：
   - **启动 id 就是令牌**：桌面启动器给新进程的 `XDG_ACTIVATION_TOKEN`，没有就取
     `DESKTOP_STARTUP_ID`（`startup.rs`）。Ubuntu 22.04（glib 2.72）的 GNOME 在 Wayland 会话里
     只设后者（glib 2.76 起才设前者）；mutter 把 startup id 当激活令牌收，GTK3 的 Wayland 后端也
@@ -777,8 +792,7 @@ AccessDenied；门户 `Screenshot`（`interactive: false`）能出图，但**每
 **非界面线程访问剪贴板**（2026-09-30 决定，有用户反馈再做）。方案与不做的理由见 §8.3「已知
 限制：剪贴板仅界面线程可用」。
 
-**不在这一轮范围内**：系统托盘（SNI，与 X11 共用，另立）、文件拖出、窗口模式 GPU、零窗口常驻、
-primary selection。
+**不在这一轮范围内**：文件拖出、窗口模式 GPU、primary selection。系统托盘与零窗口常驻后来已接入（见 §7.1）。
 
 ### 8.9 真桌面验证环境
 
@@ -799,6 +813,20 @@ primary selection。
   ddm.service && sudo systemctl enable --now lightdm.service`）。该机虚拟显卡 bochs-drm 无 3D，
   `treeland.sh` 会自动退到 pixman 软件渲染，可用。2026-10-04 实测服务端装饰下标题栏只有一条。
 - 远程无人值守时别在这两台机器上弹界面（抓屏门户的确认框会留在对方桌面，见 §8.7 末）。
+- **Ubuntu 26.04 虚拟机**（2026-12）：GNOME Shell 50.1 Wayland 会话，装有 AppIndicator 扩展（托盘
+  可见），glibc 与开发机相同，本机编的二进制直接拷过去跑。在它的会话里跑程序需要
+  `XDG_RUNTIME_DIR=/run/user/<uid> WAYLAND_DISPLAY=wayland-0 DBUS_SESSION_BUS_ADDRESS=unix:path=/run/user/<uid>/bus`，
+  原生后端再加 `WINDUI_BACKEND=wayland`。**锁屏时 GNOME 停用扩展、托盘宿主消失**，测试前关掉自动锁屏
+  （`gsettings set org.gnome.desktop.screensaver lock-enabled false`、`org.gnome.desktop.session idle-delay 0`），
+  锁了用 `loginctl unlock-session <id>` 解。
+- **无 root 驱动 GNOME 界面**：Mutter 自己的 `org.gnome.Mutter.RemoteDesktop` + `ScreenCast` D-Bus
+  接口对同会话的客户端不设门户确认（门户那条路才弹框）。一个常驻的小脚本建 RemoteDesktop 会话、
+  关联一个 `RecordMonitor` 流并 `Start`，之后 `NotifyPointerMotionAbsolute(流, x, y)` /
+  `NotifyPointerButton(0x110, 按下)` / `NotifyKeyboardKeysym` 注入输入，截屏用
+  `gst-launch-1.0 pipewiresrc path=<流的 PipeWire 节点号> num-buffers=1 ! videoconvert ! pngenc`。
+  注入的是合成器眼里的真实输入：点击带有效 serial，托盘扩展给的激活令牌也是真的，用来验焦点 /
+  激活类行为正合适。会话随 D-Bus 连接存亡，所以脚本须常驻（从命名管道读命令）；会话期间顶栏有
+  屏幕共享指示。
 
 ### 8.10 真桌面回归清单
 

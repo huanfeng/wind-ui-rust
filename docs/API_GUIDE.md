@@ -1006,7 +1006,7 @@ App::new("…", w, h).tray(
   走与 `TrayCtx::quit()` 完全相同的退出路径（销毁全部窗口、绕过 `hide_on_close`），排在它之后的托盘意图被丢弃；
   没装托盘时同样生效。**只能在 UI 线程调用**（`TrayHandle` 是 `!Send`）：后台线程用 `App::channel`
   把消息送回，在 channel 回调里调 `handle.quit()`——回调跑在 UI 线程。完整写法见 `examples/resident.rs`
-  （`RESIDENT_QUIT_AFTER=5` 演示）。Wayland 后端尚无托盘与常驻模式，该意图在那里被丢弃。
+  （`RESIDENT_QUIT_AFTER=5` 演示）。
 
 ### 全局热键与启动即隐藏
 
@@ -3313,12 +3313,12 @@ Linux 的原生 Wayland 后端在 `wayland` feature 下（默认开），有窗�
 | 窗口 / 事件循环 / 文字 / 剪贴板 / 文件拖入 / 无边框窗口 | ✓ | ✓ | ✓ x11rb + 自带文字栈（fontconfig 选字，无复杂文字整形与彩色 emoji） |
 | 输入法（合成串内联绘制、候选窗跟随光标） | ✓ | ✓ | ✓ XIM（fcitx5 / ibus 的 XIM 前端，按 `XMODIFIERS` 连接） |
 | 触摸 / 惯性滚动 | ✓ | ✓ 系统动量 | ✗ 滚轮 / 触控板两指滚动可用，无触摸事件 |
-| 系统托盘 | ✓ | ✓ | ✓ StatusNotifierItem（X11 后端；无托盘宿主时降级为无图标，通知照常） |
+| 系统托盘 | ✓ | ✓ | ✓ StatusNotifierItem（X11 与原生 Wayland 后端；无托盘宿主时降级为无图标，通知照常） |
 | 全局热键（`App::hotkey` / `App::hotkey_handle`） | ✓ `RegisterHotKey` | ✓ Carbon `RegisterEventHotKey`（唯一免授权途径） | ✓ 根窗口 `GrabKey`（Wayland 下受限，见「全局热键与启动即隐藏」） |
 | 多窗口（`EventCtx::open_window`，见 §8.8） | ✓ | ✓ 同语义 | ✓ 同语义 |
 | 文件拖出（`platform::drag_files` / `drag_files_with`，后者可到放下时才生成文件；示例 `examples/drag_out.rs`） | ✓ | ✓ `NSDraggingSession` + 嵌套事件循环。`before_drop` 在接收方首次读取路径时调用：Finder 在松手时读，个别程序悬停时就读，此时回调会提前 | ✓ X11 后端：XDND 源端，`before_drop` 时机同 macOS；默认提议复制，`allow_move` 时按住 Shift 提议移动；指针旁有拖动图像（文件名 + 个数），光标随主题显示可复制 / 移动 / 不可放；拖动期间本程序窗口不重绘。⚠ GNOME Wayland 会话里经 XWayland 拖到原生 Wayland 窗口（Nautilus、桌面）时，Mutter 一律向接收方声明「复制 / 移动 / 询问」，同一文件系统上文件管理器会直接**移走**源文件（`allow_move=false` 也拦不住），返回值仍是 `Copy`；要保住原件就拖临时副本或用 `drag_files_with` 现生成。原生 Wayland 后端 ✗ 返回 `DragEffect::None` |
 | 文件图标（`platform::file_icon`） | ✓ `IShellItemImageFactory` | ✓ `NSWorkspace::iconForFile` | ✗ 恒返回 `None`（XDG 图标主题查找未实现） |
-| 零窗口常驻（`App::run_resident`） | ✓ | ✗ 打印错误，返回 `false` | ✓ 固定走 X11（经 XWayland），无 X 显示时返回 `false` |
+| 零窗口常驻（`App::run_resident`） | ✓ | ✗ 打印错误，返回 `false` | ✓ X11 与原生 Wayland 后端（按 `WINDUI_BACKEND` 选），无可连的显示时返回 `false` |
 | 自绘标题栏右键系统菜单（`App::system_menu`，见 §5） | ✓ 默认开 | ✗ 不弹，`system_menu(true)` 也不弹。除 macOS 无此惯例外，更要紧的是它的平台层还不推送窗口状态（下一行），弹出来的菜单禁用态会说谎 | ✓ 默认开 |
 | 窗口状态推送（`EventCtx::window_state()` 的数据来源） | ✓ 建窗 + `WM_SIZE` + `WM_SHOWWINDOW`（显隐收口）各推一次，读样式位；另有 `main_window_state()` 同步查询 | ✗ 未实现推送。`window_state()` 恒返回**建窗配置推导的初始值**：能力位（`maximizable`/`minimizable`）正确，但 `maximized`/`minimized` 永远是 `false`；`main_window_state()` 可用（同步读 NSWindow 属性，非主线程 `None`） | ✓ 映射 / 隐藏 + `_NET_WM_STATE` 变化时推送；`main_window_state()` 恒 `None`（同步查询暂未实现） |
 | `font_weight` | ✓ | ✗ 传入非 400 的值不报错但无视觉变化（CoreText 路径未接字重） | ✓ 缺字面时合成加粗 |

@@ -11,6 +11,7 @@
 - **截图参数 `--click-on <文字>`**：按界面上画着的字找控件点下去，不用量坐标；与 `--click` 可混写、按写的顺序回放，找字前先等上一步的过渡收敛。滚出视口的、被对话框遮罩或上层浮层盖住的字不算；多处匹配取最上层（最后画）的那处，找不到时打印界面上现有的字。`scripts/readme_shots.ps1` 改用它——其中「标点表格」一张的坐标已因按钮挪了 2 像素而无声落空。
 - **截图参数 `--dump-tree`**：截图后把控件树打到标准输出，每行一个可见节点：类型（纯布局容器按 `Row/Col/Stack/Flow/Scroll` 起名）、逻辑矩形、焦点 / 可聚焦 / 禁用、节点画出的字（点不到的标「裁剪外」/「被遮住」）；滚出视口的子节点折叠成一行计数。
 - **Wayland：`event::monitors()` 有值了**（issue #39）：原生 Wayland 后端绑定 `xdg-output`（没有时退回 `wl_output`），给出每块输出的逻辑位置、逻辑尺寸与缩放（模式像素 / 逻辑像素，分数缩放与旋转 90° 的输出都算得对），热插拔与运行期改缩放随事件更新。Wayland 没有主屏概念，第一块当主屏；协议不暴露面板占用的区域，`work_area` 等于整屏；窗口位置协议不给，`window_rect` 仍为 `None`。坐标是合成器的逻辑坐标，不是物理像素。诊断开关 `WINDUI_WAYLAND_DISABLE` 新增 `xdg-output`。
+- **Wayland：系统托盘与零窗口常驻**（issue #26、#39）：原生 Wayland 后端接上托盘（StatusNotifierItem，与 X11 后端同一份实现）与 `App::resident` / `run_resident()`；此前 `WINDUI_BACKEND=wayland` 下窗口模式的托盘被忽略、常驻模式被强制改走 XWayland。`platform::resident_available()` 随之按选定的后端探测。GNOME 50 Wayland（AppIndicator 扩展）上验过托盘开窗、显隐、菜单勾选、通知与退出。托盘实现了 SNI 的 `ProvideXdgActivationToken`：GNOME / KDE 随点击交来的激活令牌用于唤起已显示的窗口：GNOME 50 上实测，窗口被别的窗口盖住时点托盘也能提到前台并拿到焦点（自己申请的令牌没有点击凭据，GNOME 会拒）。注意 GNOME 的 AppIndicator 扩展在托盘带菜单时**单击弹菜单、双击才触发 `on_left_click`**，这是扩展的约定，应用无法改变。
 - `Widget::debug_name()`：控件类型名，供转储使用，默认取实现类型名，一般无需覆盖。
 
 ### 变更

@@ -294,7 +294,7 @@ impl Requests {
             cursor: handler.cursor(),
             ime_caret: handler.ime_caret(),
         };
-        // 运行期托盘意图不在这里取：X11 后端的 `after_event` 自行交给托盘，Wayland 后端丢弃。
+        // 运行期托盘意图不在这里取：两个后端都在每轮事件循环末尾统一交给托盘。
         r
     }
 }

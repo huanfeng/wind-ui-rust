@@ -2534,7 +2534,7 @@ impl App {
     ///
     /// # 平台
     ///
-    /// Windows 与 Linux（X11 后端，Wayland 会话经 XWayland）可用。Linux 上托盘经
+    /// Windows 与 Linux（X11 与原生 Wayland 后端）可用。Linux 上托盘经
     /// StatusNotifierItem 显示，**没有托盘宿主时进程照常运行、通知照常发出**，宿主之后
     /// 出现图标随即登记（可用性变化见
     /// [`Tray::on_availability_changed`](crate::platform::Tray::on_availability_changed)）。
