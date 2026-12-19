@@ -2760,7 +2760,10 @@ Window::new("批注", 240, 120)
   `EnumDisplayMonitors`，X11 根窗口坐标 + `_NET_FRAME_EXTENTS` / RandR 1.5 `GetMonitors` 与
   `_NET_WORKAREA`（X11 没有逐屏 DPI，`scale` 各屏同为全局缩放；EWMH 也没有逐屏工作区，
   `work_area` 是桌面工作区与各屏求交的近似，面板只在较矮那块屏上时扣不掉），macOS `NSWindow.frame` /
-  `NSScreen`；**Wayland 协议不暴露屏幕坐标**，`monitors()` 为空、`window_rect` 恒为 `None`。
+  `NSScreen`；**Wayland** 的 `monitors()` 由 `wl_output` + `xdg-output` 事件推送得出（没有 xdg-output 时退回 `wl_output`），
+  坐标是合成器的**逻辑坐标**而非物理像素，`scale` 取模式像素 / 逻辑像素（分数缩放也准），没有主屏概念
+  故第一块当主屏，协议不暴露面板占用，`work_area` 等于整屏；**窗口位置协议不给**，`window_rect` 恒为 `None`，
+  `position` 也无效——Wayland 下该 API 只用来判断屏数与尺寸，别指望摆位置。
   ```rust
   use windui::event::{monitors, window_rect, WindowTarget};
   // 迷你条贴到主窗所在那块屏的工作区右下角。

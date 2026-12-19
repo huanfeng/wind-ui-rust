@@ -261,7 +261,9 @@ XDND 往返（拖到 `drag_out` 自己的窗口上则走本地放下路径）。
 - **全局热键失效**：XWayland 下 `GrabKey` 至少在本程序有焦点时生效；原生 Wayland 下不注册
   （见 §8.4）。用了 `App::hotkey` 的应用需要文档化的兜底，或这类应用显式 `WINDUI_BACKEND=x11`。
 - **剪贴板仅界面线程**：其它线程读写当空（XWayland 下任何线程可用）。
-- **窗口坐标 / 居中、是否最小化**：协议不提供，`centered` 无效、`minimized` 恒 false。
+- **窗口坐标 / 居中、是否最小化**：协议不提供，`centered` 无效、`minimized` 恒 false。显示器列表
+  `event::monitors()` 例外：由 `xdg-output` + `wl_output` 事件得出（逻辑坐标，`screen.rs`），
+  sway headless 上验过双屏错开、4K@1.5 分数缩放、运行期改缩放、旋转 90° 与热拔。
 - **CSD 外观**：自绘标题栏是方的、无阴影、缩放边在窗口内侧 6 像素（GNOME 原生应用在窗口外有
   不可见缩放边与圆角阴影），视觉与 GNOME 原生应用不一致；标题栏按钮不跟合成器能力
   （`wm_capabilities`）隐藏，最大化后按钮图标不变成「还原」。
@@ -519,7 +521,7 @@ libwayland，编译期不要 `-dev` 包。**不用 smithay-client-toolkit**：�
   - 合成器没有该协议：不提到前台，stderr 提示一次。
   - `start_hidden`：启动 id 丢弃（等到首次显示多半已过期），启动器会转到超时——托盘常驻应用
     在 GNOME Wayland 下的已知偏差（X11 下照发 remove，不受影响）。
-- **诊断开关**：`WINDUI_WAYLAND_DISABLE=viewporter,fractional-scale,cursor-shape,text-input,xdg-decoration,xdg-dialog,xdg-activation`
+- **诊断开关**：`WINDUI_WAYLAND_DISABLE=viewporter,fractional-scale,cursor-shape,text-input,xdg-decoration,xdg-dialog,xdg-activation,xdg-output`
   假装合成器没有这些协议，在新合成器上走一遍 GNOME 42 的回退路径（`xdg-decoration` 关掉即在
   sway 上走客户端标题栏）。
 - **已知缺口**：启动后才出现的 `wl_seat`（启动时一个输入设备都没有）不会绑定，剪贴板与拖入

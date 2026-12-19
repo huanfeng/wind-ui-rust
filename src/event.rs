@@ -551,7 +551,7 @@ pub fn request_window_op(target: WindowTarget, op: WindowOp) {
 /// 坐标口径与 [`App::position`](crate::app::App::position) 相同——**平台原生屏幕坐标**，
 /// y 向下：Windows 与 X11 是物理像素（Windows 原点在主屏左上、可为负；X11 原点在虚拟桌面
 /// 左上），macOS 是点（原点在主屏左上，框架已把 AppKit 的左下原点翻过来）。读出来的值能
-/// 原样传回 `position`。
+/// 原样传回 `position`。Wayland 是合成器的逻辑坐标，且 `position` 在那里本就无效。
 #[derive(Debug, Clone, Copy, PartialEq)]
 pub struct Monitor {
     /// 整块屏幕的矩形。
@@ -570,8 +570,12 @@ pub struct Monitor {
 /// 多屏摆放要按它逐块判断，**别拿所有屏的包围盒当屏幕**：两块屏高度不一或错开摆放时，
 /// 包围盒里有大片不属于任何屏的空白，窗口放进去就落在屏幕外。
 ///
-/// 每次调用都向系统现查（显示器随时可能插拔），界面线程上调用。Wayland 协议不向应用
-/// 暴露屏幕坐标，返回空列表；拿不到信息时同样返回空列表。
+/// 每次调用都向系统现查（显示器随时可能插拔），界面线程上调用；拿不到信息时返回空列表。
+///
+/// **Wayland** 例外两处：数据来自合成器推送的输出事件（`wl_output` + `xdg-output`），
+/// 坐标是**逻辑坐标**而非物理像素，`work_area` 等于 `bounds`（协议不暴露面板占用）；
+/// 且只有 Wayland 后端运行起来之后才有 Wayland 的值：`App::run` 之前查到的是 X11（经
+/// XWayland）的结果，没有 XWayland 时为空列表，不要拿它按 Wayland 坐标摆窗口。
 pub fn monitors() -> Vec<Monitor> {
     crate::platform::monitors()
 }

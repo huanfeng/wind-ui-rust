@@ -17,6 +17,7 @@ use wayland_protocols::wp::fractional_scale::v1::client::{
 };
 use wayland_protocols::wp::viewporter::client::{wp_viewport, wp_viewporter};
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+use wayland_protocols::xdg::xdg_output::zv1::client::{zxdg_output_manager_v1, zxdg_output_v1};
 
 use super::super::host::{self, DOUBLE_CLICK_SLOP};
 use super::csd::Region;
@@ -45,12 +46,8 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Wl {
                 interface,
                 version,
             } if interface == wl_output::WlOutput::interface().name => {
-                let obj = registry.bind(name, version.min(4), qh, name);
-                state.g.outputs.push(Output {
-                    name,
-                    obj,
-                    scale: 1,
-                });
+                let out = Output::bind(registry, name, version, state.g.xdg_output.as_ref(), qh);
+                state.g.outputs.push(out);
             }
             wl_registry::Event::GlobalRemove { name } => {
                 let Some(pos) = state.g.outputs.iter().position(|o| o.name == name) else {
@@ -64,9 +61,13 @@ impl Dispatch<wl_registry::WlRegistry, GlobalListContents> for Wl {
                         state.update_scale(i);
                     }
                 }
+                if let Some(x) = &out.xdg {
+                    x.destroy();
+                }
                 if out.obj.version() >= 3 {
                     out.obj.release();
                 }
+                state.publish_monitors();
             }
             _ => {}
         }
@@ -93,15 +94,67 @@ impl Dispatch<wl_output::WlOutput, u32> for Wl {
         _: &Connection,
         _: &QueueHandle<Self>,
     ) {
-        if let wl_output::Event::Scale { factor } = event {
-            if let Some(o) = state.g.outputs.iter_mut().find(|o| &o.obj == output) {
+        let Some(o) = state.g.outputs.iter_mut().find(|o| &o.obj == output) else {
+            return;
+        };
+        match event {
+            wl_output::Event::Scale { factor } => {
                 o.scale = factor.max(1);
-            }
-            for i in 0..state.windows.len() {
-                if state.windows[i].outputs.contains(output) {
-                    state.update_scale(i);
+                o.geo.int_scale = o.scale;
+                for i in 0..state.windows.len() {
+                    if state.windows[i].outputs.contains(output) {
+                        state.update_scale(i);
+                    }
                 }
             }
+            // 位置有 xdg-output 时以它为准（它给的是逻辑坐标，这里的 x、y 在多数合成器上
+            // 也是，但协议没保证）；没有时退而用这个。
+            wl_output::Event::Geometry { x, y, .. } => {
+                if o.xdg.is_none() {
+                    o.geo.pos = Some((x, y));
+                }
+            }
+            wl_output::Event::Mode {
+                flags,
+                width,
+                height,
+                ..
+            } => {
+                let current =
+                    matches!(flags, WEnum::Value(f) if f.contains(wl_output::Mode::Current));
+                if current {
+                    o.geo.mode = Some((width, height));
+                }
+            }
+            // 一批信息发完（xdg_output v3 起没有自己的 done，靠这条收尾）。
+            wl_output::Event::Done => state.publish_monitors(),
+            _ => {}
+        }
+    }
+}
+
+delegate_noop!(Wl: zxdg_output_manager_v1::ZxdgOutputManagerV1);
+
+impl Dispatch<zxdg_output_v1::ZxdgOutputV1, u32> for Wl {
+    fn event(
+        state: &mut Self,
+        _: &zxdg_output_v1::ZxdgOutputV1,
+        event: zxdg_output_v1::Event,
+        name: &u32,
+        _: &Connection,
+        _: &QueueHandle<Self>,
+    ) {
+        let Some(o) = state.g.outputs.iter_mut().find(|o| o.name == *name) else {
+            return;
+        };
+        match event {
+            zxdg_output_v1::Event::LogicalPosition { x, y } => o.geo.pos = Some((x, y)),
+            zxdg_output_v1::Event::LogicalSize { width, height } => {
+                o.geo.logical_size = Some((width, height))
+            }
+            // v1、v2 靠它收尾；v3 不再发（wl_output.done 代替），重复发布无害。
+            zxdg_output_v1::Event::Done => state.publish_monitors(),
+            _ => {}
         }
     }
 }

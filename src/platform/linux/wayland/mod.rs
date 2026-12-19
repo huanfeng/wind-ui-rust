@@ -66,6 +66,9 @@ use wayland_protocols::wp::viewporter::client::{
     wp_viewport::WpViewport, wp_viewporter::WpViewporter,
 };
 use wayland_protocols::xdg::shell::client::{xdg_surface, xdg_toplevel, xdg_wm_base};
+use wayland_protocols::xdg::xdg_output::zv1::client::{
+    zxdg_output_manager_v1::ZxdgOutputManagerV1, zxdg_output_v1::ZxdgOutputV1,
+};
 
 use super::host::{self, ClickTracker, Intervals, LinuxWake, Requests};
 use crate::event::{CursorShape, WindowOp};
@@ -126,6 +129,8 @@ struct Globals {
     dialog: Option<wayland_protocols::xdg::dialog::v1::client::xdg_wm_dialog_v1::XdgWmDialogV1>,
     /// 剪贴板与拖入（`data.rs`）；启动时交给 `data::init`。
     data_manager: Option<wl_data_device_manager::WlDataDeviceManager>,
+    /// 输出的逻辑位置与大小（`xdg-output`）；没有时 `monitors()` 退回 `wl_output` 的信息。
+    xdg_output: Option<ZxdgOutputManagerV1>,
     outputs: Vec<Output>,
 }
 
@@ -134,6 +139,31 @@ struct Output {
     name: u32,
     obj: wl_output::WlOutput,
     scale: i32,
+    /// 与 `obj` 配对的 `xdg_output`（要保活到输出消失）。
+    xdg: Option<ZxdgOutputV1>,
+    /// `monitors()` 要的几何信息，随事件逐项填。
+    geo: super::screen::OutputGeometry,
+}
+
+impl Output {
+    /// 绑定 `wl_output`（及配对的 `xdg_output`）。事件到 `Dispatch` 里按 `name` 找回本项。
+    fn bind(
+        registry: &wayland_client::protocol::wl_registry::WlRegistry,
+        name: u32,
+        version: u32,
+        xdg: Option<&ZxdgOutputManagerV1>,
+        qh: &QueueHandle<Wl>,
+    ) -> Self {
+        let obj: wl_output::WlOutput = registry.bind(name, version.min(4), qh, name);
+        let xdg = xdg.map(|m| m.get_xdg_output(&obj, qh, name));
+        Output {
+            name,
+            obj,
+            scale: 1,
+            xdg,
+            geo: Default::default(),
+        }
+    }
 }
 
 /// 连接合成器（`WAYLAND_DISPLAY` / `WAYLAND_SOCKET`）并绑定全局对象。
@@ -158,7 +188,7 @@ pub(super) fn connect() -> Result<Session, String> {
     // v8 起有 axis_value120（高精度滚轮）；v5 起有 pointer frame。
     let seat = globals.bind(&qh, 1..=8, ()).ok();
     // 诊断开关：`WINDUI_WAYLAND_DISABLE=viewporter,fractional-scale,cursor-shape,text-input,
-    // xdg-decoration,xdg-dialog,xdg-activation`（逗号分隔）
+    // xdg-decoration,xdg-dialog,xdg-activation,xdg-output`（逗号分隔）
     // 假装合成器没有这些协议，在新合成器上也能走一遍回退路径（GNOME 42 就没有前三个）。
     let disabled = std::env::var("WINDUI_WAYLAND_DISABLE").unwrap_or_default();
     let off = |name: &str| disabled.split(',').any(|d| d.trim() == name);
@@ -194,14 +224,14 @@ pub(super) fn connect() -> Result<Session, String> {
     // v3 起有拖放动作协商（set_actions / finish）。
     let data_manager = globals.bind(&qh, 1..=3, ()).ok();
     let registry = globals.registry().clone();
+    let xdg_output = globals
+        .bind(&qh, 1..=3, ())
+        .ok()
+        .filter(|_| !off("xdg-output"));
     let outputs = globals.contents().with_list(|list| {
         list.iter()
             .filter(|g| g.interface == wl_output::WlOutput::interface().name)
-            .map(|g| Output {
-                name: g.name,
-                obj: registry.bind(g.name, g.version.min(4), &qh, g.name),
-                scale: 1,
-            })
+            .map(|g| Output::bind(&registry, g.name, g.version, xdg_output.as_ref(), &qh))
             .collect()
     });
     Ok(Session {
@@ -220,6 +250,7 @@ pub(super) fn connect() -> Result<Session, String> {
             decoration,
             dialog,
             activation,
+            xdg_output,
             outputs,
         },
     })
@@ -557,6 +588,21 @@ struct Wl {
 }
 
 impl Wl {
+    /// 把当前各输出的几何信息折成 `Monitor` 列表交给 `screen`（`event::monitors()` 读它）。
+    /// 信息还不全的输出先不报；没有主屏概念，第一块当主屏。
+    fn publish_monitors(&self) {
+        let mut list: Vec<_> = self
+            .g
+            .outputs
+            .iter()
+            .filter_map(|o| super::screen::monitor_from_output(&o.geo, false))
+            .collect();
+        if let Some(first) = list.first_mut() {
+            first.primary = true;
+        }
+        super::screen::set_wayland_monitors(list);
+    }
+
     fn idx(&self, key: u32) -> Option<usize> {
         self.windows.iter().position(|w| w.key == key)
     }

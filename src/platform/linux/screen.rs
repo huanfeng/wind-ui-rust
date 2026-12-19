@@ -1,11 +1,13 @@
 //! 显示器枚举与窗口外框查询（`event::monitors` / `event::window_rect` 的 Linux 落地）。
 //!
-//! 只有 X11 后端能答：它运行时把连接登记到本线程（[`install`]），查询在同一条连接上同步
-//! 往返——不另开连接，也不必在事件路径上维护一份位置快照。单线程、回复按序列号配对，往返
-//! 期间到达的事件由 x11rb 排队，事件循环随后照常取到。Wayland 协议不向应用暴露屏幕坐标，
-//! 那时没有登记，查询分别返回空列表与 `None`。
+//! X11 后端运行时把连接登记到本线程（[`install`]），查询在同一条连接上同步往返——不另开
+//! 连接，也不必在事件路径上维护一份位置快照。单线程、回复按序列号配对，往返期间到达的事件
+//! 由 x11rb 排队，事件循环随后照常取到。坐标即 X 根窗口坐标：物理像素，原点在虚拟桌面左上。
 //!
-//! 坐标即 X 根窗口坐标：物理像素，原点在虚拟桌面左上。
+//! Wayland 后端不同：协议没有「同步问一句」的通道，输出信息（`wl_output` + `xdg-output`）
+//! 是事件推送的，所以由后端在输出变化时算好整张列表交来（[`set_wayland_monitors`]），
+//! `monitors()` 读这份快照。坐标是合成器的**逻辑坐标**（不是物理像素）。协议既不暴露窗口
+//! 位置也不暴露面板占用的区域，故 `window_rect` 恒为 `None`、工作区等于整屏。
 
 use std::cell::RefCell;
 use std::rc::Rc;
@@ -30,9 +32,69 @@ thread_local! {
     /// 原生 Wayland 后端运行中：此时不临时连 X（会连到 XWayland，给出的坐标对 Wayland
     /// 窗口毫无意义），`monitors()` 按文档返回空列表。
     static WAYLAND_RUNNING: std::cell::Cell<bool> = const { std::cell::Cell::new(false) };
+    /// Wayland 后端按输出事件维护的显示器列表。
+    static WL_MONITORS: RefCell<Vec<Monitor>> = const { RefCell::new(Vec::new()) };
 }
 
-/// Wayland 后端运行期间的标记，drop 即清。
+/// 一块 Wayland 输出收到的几何信息（事件逐项到达，缺的项为 `None`）。
+#[cfg(feature = "wayland")]
+#[derive(Debug, Clone, Copy, Default, PartialEq)]
+pub(super) struct OutputGeometry {
+    /// `xdg_output.logical_position`；没有 xdg-output 时退回 `wl_output.geometry` 的 x、y。
+    pub pos: Option<(i32, i32)>,
+    /// `xdg_output.logical_size`（逻辑像素，已按缩放与旋转折算）。
+    pub logical_size: Option<(i32, i32)>,
+    /// 当前模式的物理像素（`wl_output.mode` 带 current 标志的那条，旋转前）。
+    pub mode: Option<(i32, i32)>,
+    /// `wl_output.scale`（整数）。
+    pub int_scale: i32,
+}
+
+/// 由一块输出的几何信息得出 [`Monitor`]。信息不足以确定位置与大小时返回 `None`
+/// （刚绑上、事件还没到）。
+///
+/// 大小优先取 xdg-output 的逻辑尺寸；缩放 = 模式像素 / 逻辑像素，能反映分数缩放
+/// （`wl_output.scale` 只有整数）。取两边较长的一条相除，旋转 90° 的输出才不会算反。
+#[cfg(feature = "wayland")]
+pub(super) fn monitor_from_output(g: &OutputGeometry, primary: bool) -> Option<Monitor> {
+    let (x, y) = g.pos?;
+    let int = g.int_scale.max(1);
+    let (w, h) = match (g.logical_size, g.mode) {
+        (Some(l), _) => l,
+        // 没有 xdg-output：模式是物理像素，按整数缩放折回逻辑像素；旋转看不出来，不处理。
+        (None, Some((mw, mh))) => (mw / int, mh / int),
+        (None, None) => return None,
+    };
+    if w <= 0 || h <= 0 {
+        return None;
+    }
+    let scale = match (g.logical_size, g.mode) {
+        (Some((lw, lh)), Some((mw, mh))) => {
+            let l = lw.max(lh) as f32;
+            if l > 0.0 {
+                (mw.max(mh) as f32 / l).max(0.01)
+            } else {
+                int as f32
+            }
+        }
+        _ => int as f32,
+    };
+    let bounds = Rect::new(x, y, w, h);
+    Some(Monitor {
+        bounds,
+        work_area: bounds,
+        scale,
+        primary,
+    })
+}
+
+/// Wayland 后端在输出增删或信息更新后交来整张列表。
+#[cfg(feature = "wayland")]
+pub(super) fn set_wayland_monitors(list: Vec<Monitor>) {
+    WL_MONITORS.with(|m| *m.borrow_mut() = list);
+}
+
+/// Wayland 后端运行期间的标记，drop 即清（连同显示器快照）。
 #[cfg(feature = "wayland")]
 pub(super) struct WaylandRunning;
 
@@ -48,6 +110,7 @@ impl WaylandRunning {
 impl Drop for WaylandRunning {
     fn drop(&mut self) {
         WAYLAND_RUNNING.with(|w| w.set(false));
+        WL_MONITORS.with(|m| m.borrow_mut().clear());
     }
 }
 
@@ -162,7 +225,7 @@ pub(crate) fn monitors() -> Vec<Monitor> {
         return list;
     }
     if WAYLAND_RUNNING.with(|w| w.get()) {
-        return Vec::new();
+        return WL_MONITORS.with(|m| m.borrow().clone());
     }
     let Ok((conn, screen)) = x11rb::connect(None) else {
         return Vec::new();
@@ -294,6 +357,80 @@ mod tests {
         assert_eq!(monitor_work_area(b, None), b);
         // 工作区与这块屏不相交（WM 只报了主屏）：退回整屏而不是给出空矩形。
         assert_eq!(monitor_work_area(b, Some(Rect::new(0, 0, 1920, 1040))), b);
+    }
+
+    #[cfg(feature = "wayland")]
+    #[test]
+    fn wayland_fractional_scale_comes_from_mode_over_logical() {
+        // 3840×2160 物理、合成器按 1.5 缩放 → 逻辑 2560×1440。wl_output.scale 只会说 2。
+        let g = OutputGeometry {
+            pos: Some((1920, 0)),
+            logical_size: Some((2560, 1440)),
+            mode: Some((3840, 2160)),
+            int_scale: 2,
+        };
+        let m = monitor_from_output(&g, false).unwrap();
+        assert_eq!(m.bounds, Rect::new(1920, 0, 2560, 1440));
+        assert_eq!(m.work_area, m.bounds);
+        assert!((m.scale - 1.5).abs() < 1e-4);
+        assert!(!m.primary);
+    }
+
+    #[cfg(feature = "wayland")]
+    #[test]
+    fn wayland_rotated_output_scale_is_not_inverted() {
+        // 竖屏：模式 1920×1080 旋转 90°，逻辑 1080×1920，缩放仍是 1。
+        let g = OutputGeometry {
+            pos: Some((0, 0)),
+            logical_size: Some((1080, 1920)),
+            mode: Some((1920, 1080)),
+            int_scale: 1,
+        };
+        let m = monitor_from_output(&g, true).unwrap();
+        assert_eq!(m.bounds, Rect::new(0, 0, 1080, 1920));
+        assert!((m.scale - 1.0).abs() < 1e-4);
+    }
+
+    #[cfg(feature = "wayland")]
+    #[test]
+    fn wayland_without_xdg_output_falls_back_to_mode_and_int_scale() {
+        let g = OutputGeometry {
+            pos: Some((0, 0)),
+            logical_size: None,
+            mode: Some((3840, 2160)),
+            int_scale: 2,
+        };
+        let m = monitor_from_output(&g, true).unwrap();
+        assert_eq!(m.bounds, Rect::new(0, 0, 1920, 1080));
+        assert_eq!(m.scale, 2.0);
+    }
+
+    #[cfg(feature = "wayland")]
+    #[test]
+    fn wayland_output_without_position_or_size_is_skipped() {
+        assert!(monitor_from_output(&OutputGeometry::default(), true).is_none());
+        let only_pos = OutputGeometry {
+            pos: Some((0, 0)),
+            ..Default::default()
+        };
+        assert!(monitor_from_output(&only_pos, true).is_none());
+    }
+
+    #[cfg(feature = "wayland")]
+    #[test]
+    fn wayland_snapshot_is_what_monitors_returns() {
+        let _running = WaylandRunning::enter();
+        let b = Rect::new(0, 0, 100, 50);
+        set_wayland_monitors(vec![Monitor {
+            bounds: b,
+            work_area: b,
+            scale: 1.0,
+            primary: true,
+        }]);
+        assert_eq!(monitors().len(), 1);
+        drop(_running);
+        // 后端退出即清，不把上一轮的屏幕留给下一次查询。
+        assert!(WL_MONITORS.with(|m| m.borrow().is_empty()));
     }
 
     #[test]
