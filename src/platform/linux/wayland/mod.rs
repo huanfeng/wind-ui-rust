@@ -6,7 +6,7 @@
 //! - `events.rs`：各协议对象的事件分发（xdg 外壳、输出、表面、指针、键盘、缓冲、回调）。
 //! - `shm.rs`：`wl_shm` 缓冲的簿记与写入。`scale.rs`：HiDPI 换算。`input.rs`：按键重复、
 //!   滚轮聚合等纯逻辑。`xkb.rs`：libxkbcommon 封装。`cursor.rs`：光标。`data.rs`：剪贴板与
-//!   文件拖入（`wl_data_device`）。`ime.rs`：输入法（text-input-v3），状态机在 `text_input.rs`。
+//!   文件拖入（`wl_data_device`），`drag_out.rs`：文件拖出（`start_drag`，嵌套循环）。`ime.rs`：输入法（text-input-v3），状态机在 `text_input.rs`。
 //!   `decor.rs`：窗口装饰协商与客户端标题栏，几何在 `csd.rs`。
 //!
 //! # 当前范围
@@ -17,8 +17,7 @@
 //! 拖动 / 边缘缩放 / 双击最大化；剪贴板（文本）与文件拖入；输入法（合成串内联绘制）；窗口
 //! 装饰（服务端装饰协商，合成器不画时自绘标题栏）与模态对话框登记（`xdg-dialog-v1`）。
 //!
-//! 尚无（入口空操作，必要处记日志，不 panic）：文件拖出、primary selection、窗口图标、
-//! 全局热键（启动时 stderr 提示一次）、唤起已有窗口、横向滚轮
+//! 尚无（入口空操作，必要处记日志，不 panic）：primary selection、窗口图标、横向滚轮
 //! （框架没有横向滚动事件，与 X11 / win32 后端一致丢弃）。协议本身不允许的：应用自定窗口
 //! 坐标（`centered` / `position` 无效）、查询是否最小化、不进任务栏（`skip_taskbar` 无效）。
 //!
@@ -38,6 +37,7 @@ mod csd;
 mod cursor;
 mod data;
 mod decor;
+mod drag_out;
 mod events;
 mod ime;
 mod input;
@@ -85,6 +85,7 @@ use xkb::Xkb;
 pub(super) use data::{
     active as clipboard_active, get_text as clipboard_get, set_text as clipboard_set,
 };
+pub(super) use drag_out::{active as drag_active, drag_files_with};
 
 /// 动画帧之间至少隔多久（ms）。刷新率由 `frame` 回调配速——回调本就按显示器的节拍来，
 /// 再叠一道 `host::FRAME_MS` 会让「回调到了但还差一点点到 16ms」错过一个垂直同步、
@@ -333,12 +334,16 @@ pub(super) fn run_windowed(
             None
         }
     };
-    data::init(
+    let data_manager = wl.g.data_manager.take();
+    drag_out::init(
         &wl.conn,
-        &wl.qh,
-        wl.g.data_manager.take(),
+        data_manager.clone(),
         wl.g.seat.as_ref(),
+        &wl.g.compositor,
+        &wl.g.shm,
+        data::process_token(),
     );
+    data::init(&wl.conn, &wl.qh, data_manager, wl.g.seat.as_ref());
     // 先把输出的 scale 事件收进来，首帧就能按正确缩放画（少一次重排）。
     let _ = queue.roundtrip(&mut wl);
     // 常驻模式不建主窗（`main` 恒为 0，即「没有」；窗口号从 1 起），窗口日后由托盘 /
@@ -379,6 +384,7 @@ pub(super) fn run_windowed(
     }
     let _ = queue.flush();
     data::shutdown();
+    drag_out::shutdown();
 }
 
 // ── 窗口 ─────────────────────────────────────────────────────────────────
@@ -1390,8 +1396,9 @@ impl Wl {
             }
             // 剪贴板应答：接着写上一轮没写完的（对方读得慢时分多轮写完，不卡界面）。
             data::pump_sends();
-            // 拖入：接着读已放下的 uri-list，读完的交给窗口。
+            // 拖入：接着读已放下的 uri-list，读完的交给窗口；拖出放回了本程序窗口的也在此交付。
             self.pump_drops();
+            self.deliver_local_drops();
             let timeout = self.tick_timers();
             self.paint_dirty();
             // 本轮里任何回调排的托盘意图（改提示 / 换图标 / 通知 / 退出）与菜单状态变化在此落地。
@@ -1429,7 +1436,7 @@ impl Wl {
             });
             let (mut writable, send_deadline) = data::pending_sends();
             let (drop_fds, drop_deadline) = self.pending_drops();
-            let timeout = if any_dirty {
+            let timeout = if any_dirty || drag_out::has_local_drops() {
                 Some(Duration::ZERO)
             } else {
                 [send_deadline, drop_deadline]
@@ -1809,6 +1816,8 @@ impl Wl {
             // 已知缺口：阻塞期间不分发事件，也就不回 `xdg_wm_base.ping`，对话框开久了合成器
             // 可能把本应用标成「无响应」（X11 后端同样不处理 _NET_WM_PING）。
             let _ = self.conn.flush();
+            // 闭包里可能发起文件拖出：拖动期间主循环不转，先把「哪些窗口能接」登记好。
+            drag_out::set_targets(self.local_drop_targets());
             req.run();
             if let Some(i) = self.idx(key) {
                 self.windows[i].needs_paint = true;

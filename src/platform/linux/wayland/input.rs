@@ -140,6 +140,9 @@ impl WheelFrame {
     }
 }
 
+/// evdev 左键的按钮码。
+pub(super) const BTN_LEFT: u32 = 0x110;
+
 /// Linux evdev 按钮码 → 框架按钮（`BTN_LEFT` = 0x110 起）。侧键等其它按钮不报。
 pub(super) fn mouse_button(code: u32) -> Option<MouseButton> {
     match code {

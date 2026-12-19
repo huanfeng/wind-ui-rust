@@ -10,7 +10,7 @@
 > 仅 X11 后端）都已落地。`cargo build` / `cargo test`（默认与
 > `--features gpu` 两档）/ `cargo clippy` 在 Linux 上通过。
 >
-> 尚未实现：原生 Wayland 后端下的文件拖出、窗口模式下的 GPU 后端（见 §7.1、§8.8）。
+> 尚未实现：窗口模式下的 GPU 后端（见 §7.1、§8.8）。
 > 这些入口都存在且不 panic——空操作并记日志，API 形状与另两个平台一致，
 > 下游不必按平台分支。
 >
@@ -34,7 +34,7 @@
 | 输入法 | XIM 客户端（合成串回调风格） | `src/platform/linux/ime.rs` |
 | `Clipboard` | 独立线程拥有 `CLIPBOARD` 选区；X11 下另支持 `image/png` 图片读写（读支持 INCR；PNG 编解码在 `src/platform/clip_image.rs`），原生 Wayland 暂不支持图片 | `src/platform/linux/clipboard.rs` |
 | 文件拖入 | XDND v5 目标端 | `src/platform/linux/dnd.rs` |
-| 文件拖出 | XDND v5 源端（兼容 v3、v4）；后端被借用时自跑嵌套循环，无关事件留给主循环，拖动期间本程序窗口不重绘。拖动图像是 override-redirect 窗口（`drag_image.rs` 出图，做成背景 pixmap 免处理 Expose），偏在指针右下方以免挡住找接收方；光标经 x11rb `cursor` 特性按主题加载。GNOME Wayland 会话下经 XWayland 拖给原生 Wayland 窗口时，Mutter（`meta-xwayland-dnd.c`）把可选动作写死为复制 / 移动 / 询问，不看源端提议，文件管理器同盘默认移动、源文件会被移走，回报给源端的仍是复制——X11 源端无从约束，要靠原生 Wayland 拖出（`wl_data_source.set_actions`） | `src/platform/linux/dnd_source.rs` |
+| 文件拖出 | XDND v5 源端（兼容 v3、v4）；后端被借用时自跑嵌套循环，无关事件留给主循环，拖动期间本程序窗口不重绘。拖动图像是 override-redirect 窗口（`drag_image.rs` 出图，做成背景 pixmap 免处理 Expose），偏在指针右下方以免挡住找接收方；光标经 x11rb `cursor` 特性按主题加载。GNOME Wayland 会话下经 XWayland 拖给原生 Wayland 窗口时，Mutter（`meta-xwayland-dnd.c`）把可选动作写死为复制 / 移动 / 询问，不看源端提议，文件管理器同盘默认移动、源文件会被移走，回报给源端的仍是复制——X11 源端无从约束，要靠原生 Wayland 拖出（`wl_data_source.set_actions`）。原生 Wayland：`wl_data_source` + `start_drag`，同样是嵌套循环——拖动用的协议对象建在专用事件队列上，只分发它，其余事件留在主队列；拖动期间临时多开一个数据设备，看到落在本程序哪个窗口，自己接收（见 `drag_out.rs` 模块文档） | `src/platform/linux/dnd_source.rs`、`wayland/drag_out.rs` |
 | 全局热键 | X11：根窗口 `GrabKey`；原生 Wayland：GlobalShortcuts 门户（§8.8） | `src/platform/linux/hotkey.rs`、`portal_hotkeys.rs` |
 | 事件循环原语 | `poll(2)` + 唤醒 socketpair | `src/platform/linux/sys.rs` |
 | `PlatformTextEngine` | fontconfig + ttf-parser + ab_glyph_rasterizer | `src/text/linux/` |
@@ -188,7 +188,7 @@ XDND 往返（拖到 `drag_out` 自己的窗口上则走本地放下路径）。
 2. **MIT-SHM 呈现**：大窗口整窗帧下 `PutImage` 要把整帧过一遍 socket，SHM 可省掉这次拷贝。
 3. **窗口模式 GPU**：`src/render/gpu/` 已在 Linux 编译通过，差的是从 X 窗口建 wgpu surface。
 4. **Wayland 原生**：已完成（默认仍走 X11），见 §8；默认后端是否改为 Wayland 见 §8.1。
-5. ~~文件拖出（XDND 源端）~~：已落地（原生 Wayland 后端仍未接）；运行期 DPI / 主题跟随。
+5. ~~文件拖出（XDND 源端）~~：已落地（原生 Wayland 后端 2026-12-19 补上）；运行期 DPI / 主题跟随。
 
 ### 7.1 系统托盘、桌面通知与零窗口常驻
 
@@ -287,7 +287,7 @@ XDND 往返（拖到 `drag_out` 自己的窗口上则走本地放下路径）。
   拿令牌换焦点（§8.3）。合成器的防抢焦点策略决定成不成：令牌来自桌面启动器或本应用近期输入时
   一般会给焦点；两者都没有时合成器多半只把窗口标成「需要注意」（GNOME 弹「已就绪」通知），
   不像 XWayland 下那样直接到前台。
-- **文件拖出**：X11 后端已有、原生 Wayland 后端还没有，切换默认后端前要补上。**primary selection（中键粘贴）** 在两条路上都没有，不算回退。
+- **文件拖出**：两个后端都有了（原生 Wayland 2026-12-19 在 GNOME 50 上验过拖给 Nautilus、Shift 移动、Esc 取消、拖回本窗口；wlroots 系还没在真桌面上跑过）。**primary selection（中键粘贴）** 在两条路上都没有，不算回退。
 - 默认后端一变，所有下游应用同时换路径：建议先在 CHANGELOG 里公告一个版本，留出
   `WINDUI_BACKEND=x11` 作为逃生口。
 
@@ -541,8 +541,8 @@ libwayland，编译期不要 `-dev` 包。**不用 smithay-client-toolkit**：�
   假装合成器没有这些协议，在新合成器上走一遍 GNOME 42 的回退路径（`xdg-decoration` 关掉即在
   sway 上走客户端标题栏）。
 - **已知缺口**：启动后才出现的 `wl_seat`（启动时一个输入设备都没有）不会绑定，剪贴板与拖入
-  也随之不可用（数据设备按 seat 建，只建启动时那一个）；文件拖出、primary selection（中键
-  粘贴）未做；
+  也随之不可用（数据设备按 seat 建，只建启动时那一个）；primary selection（中键粘贴）未做；
+  文件拖出期间本程序窗口不重绘、不回 ping（同阻塞对话框）；
   `wl_output.scale` 收到即生效，没等 `done`；阻塞对话框期间不回 ping；被遮挡的动画窗口
   每秒醒一次（下一条），没做退避。
 - **frame 回调兜底**：等了 1 秒还没回（合成器扣住被遮挡窗口的回调、或对空提交不回）就当

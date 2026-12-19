@@ -42,7 +42,7 @@
 //! （[`Wl::pump_drops`]），读到 EOF 再解析交付；源端卡住也不冻界面，[`READ_TIMEOUT`] 内没写完
 //! 就放弃。读的期间目标窗口关了，读完也不交付、不 `finish`。
 //!
-//! 不做：文件拖出（`start_drag`）、primary selection（中键粘贴，`zwp_primary_selection`）。
+//! 文件拖出在 `drag_out`。不做：primary selection（中键粘贴，`zwp_primary_selection`）。
 
 use std::cell::RefCell;
 use std::fs::File;
@@ -533,7 +533,7 @@ fn with_clip<R>(f: impl FnOnce(&mut Clip) -> R) -> Option<Option<R>> {
 }
 
 /// 进程级的随机标记值：pid、启动时刻的纳秒数与标准库的随机哈希种子混在一起。
-fn process_token() -> u64 {
+pub(super) fn process_token() -> u64 {
     use std::hash::{BuildHasher, Hasher};
     let mut h = std::collections::hash_map::RandomState::new().build_hasher();
     h.write_u32(std::process::id());
@@ -961,13 +961,15 @@ impl Wl {
         if let Some(old) = self.drag.take() {
             old.offer.destroy();
         }
-        // 没有 offer = 源端是同一客户端内部的拖动（我们不做拖出，不会出现），不理。
+        // 没有 offer = 源端是同一客户端内部、不带数据的拖动（我们的拖出总带 source），不理。
         let Some(offer) = offer else { return };
         let Some(key) = self.idx_of_surface(surface).map(|i| self.windows[i].key) else {
             offer.destroy();
             return;
         };
-        let has_uris = offer_mimes(&offer).iter().any(|m| m == URI_LIST);
+        let mimes = offer_mimes(&offer);
+        // 本进程正在进行的拖出：嵌套循环自己当接收方（见 `drag_out`），这里不收第二遍。
+        let has_uris = mimes.iter().any(|m| m == URI_LIST) && !super::drag_out::is_own_drag(&mimes);
         let mut d = DropTarget {
             offer,
             serial,
@@ -1094,6 +1096,46 @@ impl Wl {
             w.needs_paint = true;
         }
         self.after_event(d.key);
+    }
+}
+
+// ── 拖出放回本程序窗口（见 `drag_out`） ──────────────────────────────────────
+
+impl Wl {
+    /// 各窗口作为拖出落点的情况，拖动开始前交给 `drag_out`。
+    pub(super) fn local_drop_targets(&self) -> Vec<super::drag_out::LocalTarget> {
+        (0..self.windows.len())
+            .map(|i| {
+                let w = &self.windows[i];
+                super::drag_out::LocalTarget {
+                    surface: w.surface.clone(),
+                    key: w.key,
+                    bar: self.bar_logical(i),
+                    blocked: self.blocked_by_modal(w.key).is_some(),
+                }
+            })
+            .collect()
+    }
+
+    /// 交付拖出放回本程序窗口的文件，口径同拖入（`finish_drop`）。
+    pub(super) fn deliver_local_drops(&mut self) {
+        for d in super::drag_out::take_local_drops() {
+            let Some(i) = self.idx(d.key) else { continue };
+            if self.blocked_by_modal(d.key).is_some() {
+                continue;
+            }
+            let bar = self.bar_phys(i);
+            let w = &mut self.windows[i];
+            let pos = super::csd::drop_point(d.pos, w.scale.factor, bar);
+            let r = {
+                let _g = crate::platform::EventDispatchGuard::enter();
+                w.handler.on_drop_files(pos, d.paths)
+            };
+            if r {
+                w.needs_paint = true;
+            }
+            self.after_event(d.key);
+        }
     }
 }
 

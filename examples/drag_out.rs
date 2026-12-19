@@ -8,7 +8,7 @@
 //! 页面底部显示上一次拖动的结果与 `before_drop` 是否被调用。拖回本窗口松手也算放下，
 //! 本窗口收到的路径同样显示在底部。文件都建在临时目录的
 //! `windui-drag-out` 下；「现成的文件」被接收方移走后，下次拖动前自动补回。
-//! Linux 目前只有 X11 后端支持拖出，原生 Wayland 后端拖动后结果恒为 `None`。
+//! Linux 上 X11 与原生 Wayland 两个后端都支持；原生 Wayland 下按住 Shift 拖是移动（由合成器协商）。
 
 use std::path::PathBuf;
 

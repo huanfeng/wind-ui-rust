@@ -476,6 +476,7 @@ impl Wl {
                     return;
                 };
                 let (focus, pressed) = (p.focus.take(), std::mem::take(&mut p.pressed));
+                super::drag_out::note_release();
                 let Some(key) = focus else { return };
                 let Some(i) = self.idx(key) else { return };
                 self.deco_capture_lost(i);
@@ -522,6 +523,16 @@ impl Wl {
                 super::data::note_serial(serial);
                 let press = bstate == WEnum::Value(wl_pointer::ButtonState::Pressed);
                 let on = self.pointer.as_ref().and_then(|p| p.focus);
+                // 文件拖出要这次左键按下的 serial 与表面（`start_drag` 的凭证）。
+                if button == input::BTN_LEFT {
+                    match on.and_then(|k| self.idx(k)) {
+                        Some(i) if press => {
+                            let w = &self.windows[i];
+                            super::drag_out::note_press(serial, &w.surface, w.scale.factor);
+                        }
+                        _ => super::drag_out::note_release(),
+                    }
+                }
                 self.last_input = super::activation::note_input(self.last_input, serial, on, press);
                 if let Some(p) = self.pointer.as_mut() {
                     p.pressed = if press {

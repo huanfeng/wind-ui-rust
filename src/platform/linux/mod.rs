@@ -29,7 +29,7 @@
 //!   `desktop_entry`：门户要求的 `.desktop` 查找与按需写入。
 //!
 //! 尚未实现（调用处均为空操作并记日志，API 形状与其它平台一致，下游不必分支）：
-//! GPU 后端；原生 Wayland 后端下的文件拖出。
+//! GPU 后端。
 //! 现状与路线见 `docs/LINUX_PORTING.md`。
 
 pub mod clipboard;
@@ -269,8 +269,8 @@ pub fn open_url(url: &str) {
     }
 }
 
-/// 拖出到外部程序。X11 后端走 XDND 源端（见 `dnd_source`）；原生 Wayland 后端尚未接入，
-/// 返回 `None`。
+/// 拖出到外部程序。X11 后端走 XDND 源端（见 `dnd_source`），原生 Wayland 后端走
+/// `wl_data_source`（见 `wayland::drag_out`）。
 pub fn drag_files(
     paths: &[impl AsRef<std::path::Path>],
     allow_move: bool,
@@ -284,6 +284,10 @@ pub fn drag_files_with(
     allow_move: bool,
     before_drop: Option<Box<dyn FnOnce() -> bool>>,
 ) -> crate::platform::DragEffect {
+    #[cfg(feature = "wayland")]
+    if wayland::drag_active() {
+        return wayland::drag_files_with(paths, allow_move, before_drop);
+    }
     dnd_source::drag_files_with(paths, allow_move, before_drop)
 }
 
