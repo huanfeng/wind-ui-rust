@@ -16,6 +16,11 @@
 
 - `WindowConfig::screenshot_clicks` 的元素类型由 `(i32, i32)` 改为 `ScreenshotClick`（`At(x, y)` / `On(文字)`），并新增 `screenshot_dump_tree` 字段。
 
+### 修复
+
+- **Windows：Esc 退出全屏后任务栏那一条发黑**：进退全屏时经 `ITaskbarList2::MarkFullscreenWindow` 明确告诉任务栏，不再只靠 shell 自行探测。此前 shell 进入时把任务栏降下去，退出时要等下一次激活或 Z 序变化才放回来——Alt+Enter 退出时按着的 Alt 恰好带来一次重估，Esc 退出没有。
+- **Windows（D2D 后端）：`Present` 卡在遮挡态后画面永久定格**：Z 序变化（置顶开关、退出全屏）后窗口明明可见，`Present` 却一直返回 `DXGI_STATUS_OCCLUDED`，帧不上屏、输入照常，直到最小化再还原。现在遇到遮挡就在下一帧按当前客户区 `ResizeBuffers` 重建一次后备缓冲；每轮遮挡只重建一次，`Present` 恢复成功或窗口 Z 序 / 激活态变化后才允许再重建，窗口真被盖住时不会每帧重建。
+
 ## [0.40.0] - 2026-12-10
 
 ### 新增

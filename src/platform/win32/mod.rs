@@ -82,17 +82,18 @@ use windows::Win32::UI::WindowsAndMessaging::{
     SM_CXFRAME, SM_CXPADDEDBORDER, SM_CXSCREEN, SM_CYDOUBLECLK, SM_CYFRAME, SM_CYSCREEN,
     SPI_GETCLIENTAREAANIMATION, SWP_FRAMECHANGED, SWP_NOACTIVATE, SWP_NOMOVE, SWP_NOSIZE,
     SWP_NOZORDER, SW_HIDE, SW_MAXIMIZE, SW_MINIMIZE, SW_RESTORE, SW_SHOW, SW_SHOWNOACTIVATE,
-    SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WINDOW_EX_STYLE, WINDOW_STYLE,
-    WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COPYDATA, WM_DESTROY,
-    WM_DPICHANGED, WM_DROPFILES, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENTERSIZEMOVE, WM_EXITSIZEMOVE,
-    WM_GETMINMAXINFO, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION, WM_IME_SETCONTEXT,
-    WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP, WM_MBUTTONDOWN,
-    WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE, WM_NCCREATE,
-    WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCMBUTTONDOWN, WM_NCMOUSEMOVE, WM_NCRBUTTONDOWN,
-    WM_NCRBUTTONUP, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP, WM_SETCURSOR, WM_SETICON,
-    WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SIZING, WM_SYSCHAR, WM_SYSKEYDOWN, WM_SYSKEYUP,
-    WM_TIMER, WM_TOUCH, WNDCLASSEXW, WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX,
-    WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP, WS_THICKFRAME,
+    SW_SHOWNORMAL, SYSTEM_PARAMETERS_INFO_UPDATE_FLAGS, WA_INACTIVE, WINDOWPOS, WINDOW_EX_STYLE,
+    WINDOW_STYLE, WM_ACTIVATE, WM_APP, WM_CAPTURECHANGED, WM_CHAR, WM_CLOSE, WM_COPYDATA,
+    WM_DESTROY, WM_DPICHANGED, WM_DROPFILES, WM_DWMCOLORIZATIONCOLORCHANGED, WM_ENTERSIZEMOVE,
+    WM_EXITSIZEMOVE, WM_GETMINMAXINFO, WM_HOTKEY, WM_IME_COMPOSITION, WM_IME_ENDCOMPOSITION,
+    WM_IME_SETCONTEXT, WM_IME_STARTCOMPOSITION, WM_KEYDOWN, WM_KEYUP, WM_LBUTTONDOWN, WM_LBUTTONUP,
+    WM_MBUTTONDOWN, WM_MBUTTONUP, WM_MOUSEHWHEEL, WM_MOUSEMOVE, WM_MOUSEWHEEL, WM_NCCALCSIZE,
+    WM_NCCREATE, WM_NCHITTEST, WM_NCLBUTTONDOWN, WM_NCMBUTTONDOWN, WM_NCMOUSEMOVE,
+    WM_NCRBUTTONDOWN, WM_NCRBUTTONUP, WM_PAINT, WM_QUIT, WM_RBUTTONDOWN, WM_RBUTTONUP,
+    WM_SETCURSOR, WM_SETICON, WM_SETTINGCHANGE, WM_SHOWWINDOW, WM_SIZE, WM_SIZING, WM_SYSCHAR,
+    WM_SYSKEYDOWN, WM_SYSKEYUP, WM_TIMER, WM_TOUCH, WM_WINDOWPOSCHANGED, WNDCLASSEXW,
+    WS_EX_TOOLWINDOW, WS_EX_TOPMOST, WS_MAXIMIZEBOX, WS_MINIMIZEBOX, WS_OVERLAPPEDWINDOW, WS_POPUP,
+    WS_THICKFRAME,
 };
 // 窗口图标（`App::icon`）：HICON 由 tray 那份 RGBA 转换复用，销毁归 WindowState::drop。
 use windows::Win32::UI::WindowsAndMessaging::{
@@ -883,6 +884,11 @@ trait WinRenderBackend {
     /// 返回 `true` 表示后端已不可用、需由 `WindowState` 降级替换为软后端
     /// （D2D 设备丢失且连续重建失败时）。软后端恒返回 `false`。
     unsafe fn paint(&mut self, hwnd: HWND, bg: Color, handler: &mut dyn AppHandler) -> bool;
+    /// 窗口 Z 序或激活态变了：若后端正卡在呈现遮挡态，重新允许一次恢复，返回 `true` 表示
+    /// 需要补一帧去做。只有 D2D 后端有遮挡态（见 `D2DBackend::occluded`），软后端恒 `false`。
+    fn rearm_occlusion(&mut self) -> bool {
+        false
+    }
 }
 
 /// CPU 软件渲染后端：tiny-skia `Pixmap` 作后备缓冲，`SetDIBitsToDevice` 呈现。
@@ -2449,6 +2455,19 @@ unsafe extern "system" fn wnd_proc(
         // 按刷新率出帧）。仍交默认处理——激活的焦点归属由系统负责，我们只是搭个便车。
         WM_ACTIVATE => {
             handle_activate(hwnd, wparam);
+            DefWindowProcW(hwnd, msg, wparam, lparam)
+        }
+        // Z 序变了（置顶开关、退出全屏、被别的窗口压下或抬起）：D2D 后端若卡在呈现遮挡态，
+        // 重新允许一次恢复。必须仍交默认处理——`WM_SIZE` / `WM_MOVE` 是它派生出来的。
+        WM_WINDOWPOSCHANGED => {
+            let wp = &*(lparam.0 as *const WINDOWPOS);
+            if !wp.flags.contains(SWP_NOZORDER) {
+                // 两段式（铁律 6）：先在借用内读出意图，放掉借用再投重绘。
+                let repaint = state_from(hwnd).is_some_and(|s| s.backend.rearm_occlusion());
+                if repaint {
+                    let _ = InvalidateRect(Some(hwnd), None, false);
+                }
+            }
             DefWindowProcW(hwnd, msg, wparam, lparam)
         }
         // 强调色变了：Win10 自画外框跟着换色。
@@ -4640,7 +4659,9 @@ unsafe fn handle_activate(hwnd: HWND, wparam: WPARAM) {
             return;
         };
         state.active = active;
-        state.handler.on_window_activated(active)
+        // 两者都要跑：`||` 短路会让前者为真时漏掉重新允许遮挡恢复。
+        let rearmed = state.backend.rearm_occlusion();
+        state.handler.on_window_activated(active) | rearmed
     };
     if repaint {
         let _ = InvalidateRect(Some(hwnd), None, false);

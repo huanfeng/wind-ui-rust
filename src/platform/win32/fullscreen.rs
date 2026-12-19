@@ -7,6 +7,11 @@
 //! 同步读「是否全屏」（见 `query_main_window_state`），而 `WindowState` 的借用在分发期间
 //! 可能被占着。**表只在函数内短借用，从不跨 OS 调用持有**——`SetWindowPos` 等会同步重入
 //! `wnd_proc`，重入里又要读本表（`WM_SIZE` 推状态、`WM_NCCALCSIZE` 判全屏）。
+//!
+//! 进退时还经 `ITaskbarList2::MarkFullscreenWindow` **明确告诉任务栏**。只靠 shell 自己探测
+//! 「有窗口铺满显示器」不可靠：进入时它会把任务栏降下去，退出时却要等某个触发（激活变化、
+//! Z 序变化、系统级尺寸重估）才重新判断。Alt+Enter 退出时按着的 Alt 恰好带来一次
+//! `WM_SIZE` 重估，Esc 退出没有，任务栏那一条就一直黑着，直到下一次 Z 序变化。
 
 use std::cell::RefCell;
 use std::collections::HashMap;
@@ -15,6 +20,10 @@ use windows::Win32::Foundation::HWND;
 use windows::Win32::Graphics::Gdi::{
     GetMonitorInfoW, MonitorFromWindow, MONITORINFO, MONITOR_DEFAULTTONEAREST,
 };
+use windows::Win32::System::Com::{
+    CoCreateInstance, CoInitializeEx, CLSCTX_INPROC_SERVER, COINIT_APARTMENTTHREADED,
+};
+use windows::Win32::UI::Shell::{ITaskbarList2, TaskbarList};
 use windows::Win32::UI::WindowsAndMessaging::{
     GetWindowLongPtrW, GetWindowPlacement, IsZoomed, SetWindowLongPtrW, SetWindowPlacement,
     SetWindowPos, ShowWindow, GWL_STYLE, HWND_TOP, SWP_FRAMECHANGED, SWP_NOMOVE, SWP_NOSIZE,
@@ -64,6 +73,25 @@ pub(super) unsafe fn exit_if_fullscreen(hwnd: HWND) -> bool {
     }
     exit(hwnd);
     true
+}
+
+/// 告诉任务栏本窗口进入 / 退出全屏。失败（COM 不可用、shell 未运行）只是退回 shell 的自行
+/// 探测，不影响全屏本身，故静默忽略。
+///
+/// 每次现建实例而不缓存：全屏切换是低频操作，缓存一个 COM 对象要跟着线程生命周期管理，不值。
+/// `MarkFullscreenWindow` 经消息通知 explorer，可能泵本线程消息——调用方与 `toggle` 同样须已
+/// 释放 `WindowState` 借用。
+unsafe fn mark_taskbar_fullscreen(hwnd: HWND, on: bool) {
+    // UI 线程通常已由 TSF / OLE 初始化为 STA；重复初始化返回 S_FALSE，无害。
+    let _ = CoInitializeEx(None, COINIT_APARTMENTTHREADED);
+    let Ok(taskbar) =
+        CoCreateInstance::<_, ITaskbarList2>(&TaskbarList, None, CLSCTX_INPROC_SERVER)
+    else {
+        return;
+    };
+    if taskbar.HrInit().is_ok() {
+        let _ = taskbar.MarkFullscreenWindow(hwnd, on);
+    }
 }
 
 unsafe fn enter(hwnd: HWND) {
@@ -116,6 +144,7 @@ unsafe fn enter(hwnd: HWND) {
         r.bottom - r.top,
         SWP_FRAMECHANGED,
     );
+    mark_taskbar_fullscreen(hwnd, true);
 }
 
 unsafe fn exit(hwnd: HWND) {
@@ -135,4 +164,5 @@ unsafe fn exit(hwnd: HWND) {
         SWP_NOMOVE | SWP_NOSIZE | SWP_NOZORDER | SWP_FRAMECHANGED,
     );
     let _ = SetWindowPlacement(hwnd, &saved.placement);
+    mark_taskbar_fullscreen(hwnd, false);
 }

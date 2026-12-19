@@ -13,7 +13,7 @@ use std::cell::{Cell, RefCell};
 use std::collections::HashMap;
 
 use windows::core::{Interface, HRESULT, PCWSTR};
-use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, HWND};
+use windows::Win32::Foundation::{D2DERR_RECREATE_TARGET, DXGI_STATUS_OCCLUDED, HWND, S_OK};
 use windows::Win32::Graphics::Direct2D::Common::{
     D2D1_ALPHA_MODE_PREMULTIPLIED, D2D1_COLOR_F, D2D1_COMPOSITE_MODE_SOURCE_OVER,
     D2D1_FIGURE_BEGIN_FILLED, D2D1_FIGURE_END_CLOSED, D2D1_FILL_MODE_WINDING, D2D1_GRADIENT_STOP,
@@ -53,7 +53,7 @@ use windows::Win32::Graphics::Dxgi::{
     DXGI_ERROR_DEVICE_RESET, DXGI_PRESENT, DXGI_SCALING_NONE, DXGI_SWAP_CHAIN_DESC1,
     DXGI_SWAP_CHAIN_FLAG, DXGI_SWAP_EFFECT_FLIP_SEQUENTIAL, DXGI_USAGE_RENDER_TARGET_OUTPUT,
 };
-use windows::Win32::Graphics::Gdi::ValidateRect;
+use windows::Win32::Graphics::Gdi::{InvalidateRect, ValidateRect};
 use windows_numerics::{Matrix3x2, Vector2};
 
 use super::{AppHandler, WinRenderBackend};
@@ -136,6 +136,23 @@ pub(super) struct D2DBackend {
     /// 连续重建失败次数。超过 `MAX_RECREATE_FAILS` 时 `paint` 返回 true，由 `WindowState`
     /// 降级为软后端（避免设备永久不可用时无限重试空转）。
     recreate_fails: u32,
+    /// 上一次 `Present` 返回了 `DXGI_STATUS_OCCLUDED`（帧没送到屏幕）。
+    ///
+    /// 遮挡本是 DXGI 的省电行为，窗口重新露出后 `Present` 应自行回到 `S_OK`。但实测有卡死的
+    /// 情形：Z 序变化（置顶开关、退出全屏）后窗口明明可见，`Present` 却一直返回遮挡，画面
+    /// 定格、输入照常——直到最小化再还原。还原时的 `ResizeBuffers` 才把它拉回来，故这里
+    /// 下一帧主动重建一次后备缓冲。
+    ///
+    /// flip-model 下**不能**用文档里的 `DXGI_PRESENT_TEST` / `DXGI_PRESENT_RESTART` 轮询或恢复：
+    /// 两者都返回 `DXGI_ERROR_INVALID_CALL`，误当成功后常规 `Present` 也跟着一直失败。
+    occluded: bool,
+    /// 本轮遮挡已经重建过一次后备缓冲。`Present` 回到 `S_OK`、或窗口 Z 序 / 激活态变化
+    /// （[`rearm_occlusion`](WinRenderBackend::rearm_occlusion)）时清掉，允许再重建。
+    ///
+    /// 只重建一次而不是按次数封顶：窗口真被别的窗口整个盖住时，视频之类持续重绘的界面每帧
+    /// 都会拿到遮挡，每帧重建全屏缓冲纯属浪费。光靠 `S_OK` 重新允许又不够：先被真盖住过一次
+    /// 就把这次重建花掉了，之后 Z 序一变卡进遮挡态，就再没有机会恢复——所以 Z 序变化也算。
+    occlusion_rebuilt: bool,
 }
 
 /// 连续重建失败上限：超过即放弃 GPU、降级软渲染。
@@ -426,6 +443,8 @@ unsafe fn try_create_inner(hwnd: HWND, w: i32, h: i32) -> Option<D2DBackend> {
         device_gen: shared.generation,
         lost: false,
         recreate_fails: 0,
+        occluded: false,
+        occlusion_rebuilt: false,
     };
     // 初次绑定后备缓冲为 target。绑定失败同样回退软后端。
     backend.bind_target().ok()?;
@@ -492,6 +511,14 @@ fn is_device_lost(hr: HRESULT) -> bool {
 }
 
 impl WinRenderBackend for D2DBackend {
+    fn rearm_occlusion(&mut self) -> bool {
+        if !self.occluded {
+            return false;
+        }
+        self.occlusion_rebuilt = false;
+        true
+    }
+
     fn resize(&mut self, w: i32, h: i32) {
         unsafe {
             // 先解绑 target 并释放缓存位图，释放对旧后备缓冲的全部引用，否则 ResizeBuffers 失败。
@@ -524,15 +551,23 @@ impl WinRenderBackend for D2DBackend {
         if self.lost && !self.try_recreate(hwnd) {
             return self.recreate_fails >= MAX_RECREATE_FAILS;
         }
-        // 重新绑定 target：覆盖首帧之外、resize 之后等情形，幂等且廉价。
-        if self.bind_target().is_err() {
-            return false;
-        }
         // 客户区物理像素尺寸：与 SkiaBackend 一致，作为 handler.render 的 size 传入
         // （make_canvas 内再用 handler 提供的 scale 应用 SetTransform）。
         let mut rc = windows::Win32::Foundation::RECT::default();
         let _ = windows::Win32::UI::WindowsAndMessaging::GetClientRect(hwnd, &mut rc);
         let size = Size::new(rc.right - rc.left, rc.bottom - rc.top);
+        // 上一帧被判遮挡：按当前客户区重建一次后备缓冲，把卡住的遮挡态拉回来（见 `occluded`）。
+        if self.occluded && !self.occlusion_rebuilt {
+            self.occlusion_rebuilt = true;
+            self.resize(size.w, size.h);
+            if self.lost {
+                return false;
+            }
+        }
+        // 重新绑定 target：覆盖首帧之外、resize 之后等情形，幂等且廉价。
+        if self.bind_target().is_err() {
+            return false;
+        }
 
         drop_dead_images(&mut self.image_cache, &mut self.image_bytes);
         self.context.BeginDraw();
@@ -570,7 +605,7 @@ impl WinRenderBackend for D2DBackend {
             }
         }
         // Present(1, 0)：与垂直同步对齐，呈现一帧。返回 HRESULT（DXGI_STATUS_OCCLUDED 等成功码
-        // 也可能返回，不能当错误），仅设备移除/重置时标记 lost。
+        // 也可能返回，不能当错误），设备移除/重置时标记 lost。
         let hr = self.swapchain.Present(1, DXGI_PRESENT(0));
         if is_device_lost(hr) {
             self.lost = true;
@@ -580,6 +615,18 @@ impl WinRenderBackend for D2DBackend {
         // 否则 Windows 持续重投 WM_PAINT → 忙循环、单核 100%，破坏空闲零 CPU 设计。
         // 这让 backend.paint 自包含完成"呈现 + 验证更新区域"契约，与 SkiaBackend 对称。
         let _ = ValidateRect(Some(hwnd), None);
+        if hr == DXGI_STATUS_OCCLUDED {
+            self.occluded = true;
+            // 本帧没上屏，且静态界面不会再有人请求重绘：补投一帧去做重建。每轮遮挡至多一帧，
+            // 重建过仍遮挡就停（窗口真被盖住），不破坏空闲零 CPU。须在 ValidateRect 之后，
+            // 否则刚投的更新区域又被验证掉。InvalidateRect 只投递 WM_PAINT，不同步重入。
+            if !self.occlusion_rebuilt {
+                let _ = InvalidateRect(Some(hwnd), None, false);
+            }
+        } else if hr == S_OK {
+            self.occluded = false;
+            self.occlusion_rebuilt = false;
+        }
         false
     }
 }
