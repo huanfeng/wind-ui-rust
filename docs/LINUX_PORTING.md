@@ -32,7 +32,7 @@
 | 宿主簿记 | 与协议无关、两个后端共用：点击计数、定时器、帧配速、出帧、事件后意图 | `src/platform/linux/host.rs` |
 | 键位 | 核心协议键盘映射表 → keysym → `Key` | `src/platform/linux/keys.rs` |
 | 输入法 | XIM 客户端（合成串回调风格） | `src/platform/linux/ime.rs` |
-| `Clipboard` | 独立线程拥有 `CLIPBOARD` 选区；X11 下另支持 `image/png` 图片读写（读支持 INCR；PNG 编解码在 `src/platform/clip_image.rs`），原生 Wayland 暂不支持图片 | `src/platform/linux/clipboard.rs` |
+| `Clipboard` | 独立线程拥有 `CLIPBOARD` 选区；X11 下另支持 `image/png` 图片读写（读支持 INCR；PNG 编解码在 `src/platform/clip_image.rs`），原生 Wayland 同样交换 `image/png`（`wayland/data.rs`） | `src/platform/linux/clipboard.rs` |
 | 文件拖入 | XDND v5 目标端 | `src/platform/linux/dnd.rs` |
 | 文件拖出 | XDND v5 源端（兼容 v3、v4）；后端被借用时自跑嵌套循环，无关事件留给主循环，拖动期间本程序窗口不重绘。拖动图像是 override-redirect 窗口（`drag_image.rs` 出图，做成背景 pixmap 免处理 Expose），偏在指针右下方以免挡住找接收方；光标经 x11rb `cursor` 特性按主题加载。GNOME Wayland 会话下经 XWayland 拖给原生 Wayland 窗口时，Mutter（`meta-xwayland-dnd.c`）把可选动作写死为复制 / 移动 / 询问，不看源端提议，文件管理器同盘默认移动、源文件会被移走，回报给源端的仍是复制——X11 源端无从约束，要靠原生 Wayland 拖出（`wl_data_source.set_actions`）。原生 Wayland：`wl_data_source` + `start_drag`，同样是嵌套循环——拖动用的协议对象建在专用事件队列上，只分发它，其余事件留在主队列；拖动期间临时多开一个数据设备，看到落在本程序哪个窗口，自己接收（见 `drag_out.rs` 模块文档） | `src/platform/linux/dnd_source.rs`、`wayland/drag_out.rs` |
 | 全局热键 | X11：根窗口 `GrabKey`；原生 Wayland：GlobalShortcuts 门户（§8.8） | `src/platform/linux/hotkey.rs`、`portal_hotkeys.rs` |
@@ -252,7 +252,7 @@ XDND 往返（拖到 `drag_out` 自己的窗口上则走本地放下路径）。
 真桌面回归清单（§8.10）：窗口与呈现；指针、键盘、光标、HiDPI、无边框拖动 / 缩放；剪贴板（文本）
 与文件拖入；输入法（text-input-v3）；窗口装饰（服务端装饰协商 + 客户端标题栏）与模态对话框登记。
 2026-10-04 又在 Deepin 25 Treeland（服务端装饰）上确认标题栏只有合成器画的一条。
-**未实测**：ibus。
+ibus 2026-12-20 在 GNOME 50 上补测了输入法项（§8.10 状态）。
 
 > ⚠ **默认不启用**：只有 `WINDUI_BACKEND=wayland` 才走它，其余情况 Wayland 会话照旧经
 > XWayland 运行。改为自动优先的条件与剩余风险见 §8.1。
@@ -282,7 +282,11 @@ XDND 往返（拖到 `drag_out` 自己的窗口上则走本地放下路径）。
 - **全局热键换了机制**：XWayland 下 `GrabKey` 只在本程序有焦点时生效；原生 Wayland 下走
   GlobalShortcuts 门户（§8.8），真正全局，但要 `app_id` + `.desktop`、首次要用户批准、组合归用户。
   没有 GlobalShortcuts 的桌面（sway、Deepin 25 Treeland 等）上热键不注册，标准错误打一行原因。
-- **剪贴板仅界面线程**：其它线程读写当空（XWayland 下任何线程可用）。
+- ~~剪贴板仅界面线程~~、~~图片剪贴板不支持~~：2026-12-20 都已补上（§8.3「任何线程都能读写剪贴板」）。
+- **窗口图标**：X11 下 `_NET_WM_ICON` 直接设到窗口上；原生 Wayland 下合成器有 `xdg-toplevel-icon-v1`
+  （KDE Plasma 6.1+）才能这样做（`wayland/toplevel_icon.rs`）。GNOME 50、Deepin 25 Treeland 都没有，
+  任务栏与 Alt-Tab 只认与 `app_id` 同名 `.desktop` 的 `Icon=`：由安装包装，或 `App::install_desktop_entry`
+  连图标一起写出（GNOME 50 上实测 Dock 显示应用图标）。没 `.desktop` 的应用在这些桌面上是通用图标。
 - **窗口坐标 / 居中、是否最小化**：协议不提供，`centered` 无效、`minimized` 恒 false。显示器列表
   `event::monitors()` 例外：由 `xdg-output` + `wl_output` 事件得出（逻辑坐标，`screen.rs`），
   sway headless 上验过双屏错开、4K@1.5 分数缩放、运行期改缩放、旋转 90° 与热拔。
@@ -293,7 +297,7 @@ XDND 往返（拖到 `drag_out` 自己的窗口上则走本地放下路径）。
   拿令牌换焦点（§8.3）。合成器的防抢焦点策略决定成不成：令牌来自桌面启动器或本应用近期输入时
   一般会给焦点；两者都没有时合成器多半只把窗口标成「需要注意」（GNOME 弹「已就绪」通知），
   不像 XWayland 下那样直接到前台。
-- **文件拖出**：两个后端都有了（原生 Wayland 2026-12-19 在 GNOME 50 上验过拖给 Nautilus、Shift 移动、Esc 取消、拖回本窗口；2026-12-20 在 Deepin 25 Treeland（wlroots 系）上验过拖给文件管理器、拖回本窗口只交付一次。Treeland 上 Shift 协商不出移动、结果如实是 Copy；Esc 也取消不了拖动，松手照常放下——都是合成器行为）。**primary selection（中键粘贴）** 在两条路上都没有，不算回退。
+- **文件拖出**：两个后端都有了（原生 Wayland 2026-12-19 在 GNOME 50 上验过拖给 Nautilus、Shift 移动、Esc 取消、拖回本窗口；2026-12-20 在 Deepin 25 Treeland（wlroots 系）上验过拖给文件管理器、拖回本窗口只交付一次。Treeland 上 Shift 协商不出移动、结果如实是 Copy；Esc 也取消不了拖动，松手照常放下——都是合成器行为；同日在 KDE Plasma 6.6 上验过拖给 Dolphin 复制、放下时才生成的文件。Dolphin 松手后约 5 毫秒就以「复制」收尾（`dnd_finished`），之后才弹「移动 / 复制 / 链接 / 取消」菜单，所以无论用户选哪项返回值都是 Copy；`allow_move` 时菜单里有「移动」，选了源文件会被移走）。**primary selection（中键粘贴）** 在两条路上都没有，不算回退。
 - 默认后端一变，所有下游应用同时换路径：建议先在 CHANGELOG 里公告一个版本，留出
   `WINDUI_BACKEND=x11` 作为逃生口。
 
@@ -405,20 +409,19 @@ libwayland，编译期不要 `-dev` 包。**不用 smithay-client-toolkit**：�
     只留最旧会把夹在中间、真被采用的那次释放掉，清空全局剪贴板。它也可能正是异步回发的
     合成器上被误判的那个，留着才认得回来，之后另一次真被拒不会连带把它释放。
     最新的是失焦时的本地认定、或等认回的最近一次。
-  一次性诊断（合成器没有数据设备、首次判为被拒、首次在非界面线程访问）走 `eprintln`，与
+  一次性诊断（合成器没有数据设备、首次判为被拒）走 `eprintln`，与
   「找不到 libxkbcommon」同一做法——没装 log 后端的应用也看得见；反复出现的只记日志。
   与 X11 的差异：**应用退出后复制的内容随之消失**（协议没有剪贴板管理器，除非桌面自带）；
-  以及下面这条已知限制。
-- **已知限制：剪贴板仅界面线程可用**（其它线程读写提示一次、当空处理；X11 有独立剪贴板线程，
-  任何线程都能用）。有用户反馈再做，方案已定：其它线程把请求放进队列、`sys::wake()` 唤醒事件
-  循环、带超时等结果；循环开头处理——写照常 `set_text`，读自家选区直接回本地文本，读别人的
-  只做 `start_receive` + flush，**把管道读端交还请求线程**自己限时读（大段读取不卡界面）。
-  约百行，集中在 `data.rs` 与 `run_loop` 开头。暂不做的理由是风险：
-  (a) 界面线程正等着某个工作线程（`join` 之类），而它在读写剪贴板 → 互等到超时才返回空，
-  比现状「立即返回空」是退化；(b) 事件循环已退出、或正在弹阻塞对话框（门户 / zenity）时，
-  请求都要等满超时；(c) 现有唤醒管道每次唤醒都给所有窗口置重画，频繁的跨线程访问会带来整窗
-  重绘，要避免得让 `WakePipe` 区分唤醒来源；(d) 写用的是界面线程记下的最近 serial，跨线程
-  发起的复制可能被合成器拒收（与界面线程上的定时器复制同一情形）。
+  以及下面这条。
+- **任何线程都能读写剪贴板**（2026-12-20；此前只限界面线程、其它线程当空）。剪贴板状态是进程级
+  的 `Mutex`（`data.rs` 的 `CLIP`），不是界面线程的 thread-local：协议对象、`Connection` 与
+  `QueueHandle` 本来就能跨线程用，请求可以从任何线程发出，事件仍在界面线程的队列上分发。锁只在
+  取值 / 改账时持有：读别人的选区时拿到 offer 就放锁，`receive` + flush 后在**调用线程自己**限时
+  读管道；读自家选区直接回本地文本；写照常建 source、`set_selection`、flush。所以不需要界面线程
+  配合，也就没有当初「转发给界面线程」方案的几处风险：界面线程正 `join` 工作线程时不会互等，
+  事件循环退出或弹阻塞对话框时不用等满超时，也不经唤醒管道，不会触发整窗重画。
+  仍然存在的一处：写用的是界面线程记下的最近输入 serial，窗口没有焦点、或很久没输入时合成器可能
+  拒收（与界面线程上定时器触发的复制同一情形，首次拒收打印一行提示）。
   **为何不能像 X11 那样另开连接、独立线程**：serial 按客户端（连接）分配、选区事件只发给有键盘
   焦点的客户端——另一条连接既没有有效 serial 可 `set_selection`，也收不到选区事件可读。
 - **文件拖入**：`enter` 时 offer 含 `text/uri-list` 且没被模态挡住就 `accept` +
@@ -811,8 +814,7 @@ AccessDenied；门户 `Screenshot`（`interactive: false`）能出图，但**每
 转发（`App::single_instance` 把第二次启动的 argv 转给运行中实例）送达应用。排除过的路线：合成器
 私有协议（太碎）、读 `/dev/input`（需 input 组，等同键盘记录器）。
 
-**非界面线程访问剪贴板**（2026-09-30 决定，有用户反馈再做）。方案与不做的理由见 §8.3「已知
-限制：剪贴板仅界面线程可用」。
+**非界面线程访问剪贴板**：2026-12-20 已做，见 §8.3「任何线程都能读写剪贴板」。
 
 **不在这一轮范围内**：文件拖出、窗口模式 GPU、primary selection。系统托盘与零窗口常驻后来已接入（见 §7.1）。
 
@@ -840,6 +842,12 @@ AccessDenied；门户 `Screenshot`（`interactive: false`）能出图，但**每
   改用内核 uinput（python3-evdev 以 root 建一个绝对坐标的触控板设备 + 一个键盘设备，坐标按输出的
   逻辑尺寸换算），合成器把它当真实输入，点击带有效 serial，拖出这类要按下 serial 的操作也能测。
   该机 glibc 2.38，比开发机旧，二进制要在机器上编。
+- **KDE Plasma 虚拟机**（2026-12）：Kubuntu 26.04，Plasma / KWin 6.6，开发机上用 qemu + KVM 跑，
+  1600×900、缩放 1，SDDM 自动登录 Wayland 会话、锁屏与息屏都关了。有 `xdg_toplevel_icon_manager_v1`、
+  `xdg_wm_dialog_v1`、`zxdg_decoration_manager_v1`、`wp_fractional_scale_manager_v1` 与 GlobalShortcuts
+  门户（v2），正好覆盖 GNOME / Treeland 没有的那几条正向路径。glibc 与开发机相同，本机编的二进制直接
+  拷过去。驱动界面同 Treeland（root 的 uinput 驱动），截屏用 `spectacle -b -n -f -o <文件>`
+  （KWin 没有 wlr-screencopy，`grim` 不能用）。
 - 远程无人值守时别在这两台机器上弹界面（抓屏门户的确认框会留在对方桌面，见 §8.7 末）。
 - **Ubuntu 26.04 虚拟机**（2026-12）：GNOME Shell 50.1 Wayland 会话，装有 AppIndicator 扩展（托盘
   可见），glibc 与开发机相同，本机编的二进制直接拷过去跑。在它的会话里跑程序需要
@@ -862,9 +870,12 @@ AccessDenied；门户 `Screenshot`（`interactive: false`）能出图，但**每
 `multi_window`、`file_drop`、`multiline`、`hotkey`，无边框的用 `about`、`frameless`、
 `fullshowcase`、`settings`。
 
-**状态**：2026-10-04 在 GNOME 42 + fcitx5 上全部通过（输入法项用 fcitx5）；**ibus 未测**（该机
-默认输入法是 fcitx5，需要时 `im-config -n ibus` 补测；此句指第 1–21 项）；第 22、23 项 2026-10-04、
-第 24 项的 Wayland 后端一项 2026-10-05、X11 后端 2026-10-07 在 GNOME 42（glib 2.72）上通过；Deepin Treeland 上第 21 项的「不重复画标题栏」已过（2026-10-04）；2026-12-20 又在 Treeland 上过了文件拖出（拖给文件管理器、拖回本窗口）、托盘（左键唤起、原生右键菜单含勾选与分隔线）、通知、热键无门户时的提示，以及托盘 / 通知后各线程空闲零唤醒，其余项未在 Treeland 上逐项过。
+**状态**：2026-10-04 在 GNOME 42 + fcitx5 上全部通过（输入法项用 fcitx5）；ibus 在那台机器上没测（该机默认 fcitx5）；2026-12-20 在 GNOME 50（Ubuntu 26.04 默认的 ibus +
+libpinyin）上补测了输入法项：预编辑带下划线、候选框跟着光标、空格上屏、数字选候选、Esc 取消都正常；第 22、23 项 2026-10-04、
+第 24 项的 Wayland 后端一项 2026-10-05、X11 后端 2026-10-07 在 GNOME 42（glib 2.72）上通过；Deepin Treeland 上第 21 项的「不重复画标题栏」已过（2026-10-04）；2026-12-20 又在 Treeland 上过了文件拖出（拖给文件管理器、拖回本窗口）、托盘（左键唤起、原生右键菜单含勾选与分隔线）、通知、热键无门户时的提示，以及托盘 / 通知后各线程空闲零唤醒，其余项未在 Treeland 上逐项过。2026-12-20 在 KDE Plasma 6.6（KWin）上过了：服务端装饰不重复画标题栏、
+窗口图标走 `xdg-toplevel-icon`（标题栏与任务栏显示应用图标；`WINDUI_WAYLAND_DISABLE=xdg-toplevel-icon`
+对照时退回 KWin 的通用图标）、全局热键（门户授权框按 `hotkey_named` 的说明列出热键，批准后按键唤起）、
+托盘（原生右键菜单含勾选与分隔线）、通知、文件拖出到 Dolphin，以及托盘 / 通知后各线程空闲零唤醒。
 
 *窗口、输入与缩放*
 1. 点击、打字、长按重复（速率跟随系统设置）、快捷键（Ctrl+A / C / V）。

@@ -674,7 +674,7 @@ Element::text_input(text, "占位符")               // text: Signal<String>；�
 > **粘贴图片**：`on_paste_image` 在 Ctrl+V / Cmd+V / 右键「粘贴」时，剪贴板有图片且**没有**文本才触发
 > （同时有文本则照常粘文本）。`EventCtx::clipboard_get_image()` / `clipboard_set_image(&DecodedImage)`
 > 可在任意回调里直接读写剪贴板图片。支持：Windows（读 `"PNG"` → `CF_DIBV5` → `CF_DIB`，写 `"PNG"` + `CF_DIB`）、
-> Linux X11（`image/png`，读支持 INCR 分段）；**原生 Wayland 与 macOS 暂不支持**（读返回 `None`、写返回 `false`，
+> Linux（`image/png`；X11 下读支持 INCR 分段，原生 Wayland 同样可用）；**macOS 暂不支持**（读返回 `None`、写返回 `false`，
 > 回调永不触发）。自定义 `ClipboardProvider` 只需按需覆盖带默认实现的 `get_image` / `set_image`。
 > windui 不解码 PNG 以外的格式，其它格式由使用方经 `register_decoder` 自行处理。
 >
@@ -1054,7 +1054,7 @@ App::new("查词", 480, 360)
 >
 > **原生 Wayland 后端**（`WINDUI_BACKEND=wayland`）协议刻意不让应用抓全局按键，热键改走 xdg-desktop-portal 的 **GlobalShortcuts**（GNOME 48+、KDE 5.27+；sway 等不支持的桌面上热键不注册、stderr 说明原因）。与另几个平台有四处不同，写常驻工具时要照顾到：
 >
-> 1. **要有应用标识与 `.desktop`**：门户凭 `App::app_id("io.github.me.App")` 认应用，且要求系统里装有同名的 `io.github.me.App.desktop`，缺了直接拒绝（不设 `app_id` 时用可执行文件名找）。正式发行由安装包装 `.desktop`；免安装运行或开发期可链 `App::install_desktop_entry()`，找不到时在 `~/.local/share/applications/` 补一个最小的（`NoDisplay`，不进菜单；已有的不碰）。
+> 1. **要有应用标识与 `.desktop`**：门户凭 `App::app_id("io.github.me.App")` 认应用，且要求系统里装有同名的 `io.github.me.App.desktop`，缺了直接拒绝（不设 `app_id` 时用可执行文件名找）。正式发行由安装包装 `.desktop`；免安装运行或开发期可链 `App::install_desktop_entry()`，找不到时在 `~/.local/share/applications/` 补一个最小的（`NoDisplay`，不进菜单；设了 `App::icon` 时连图标一起写；别人装的不碰，windui 自己写的随内容更新）。
 > 2. **首次要用户批准**：第一次运行桌面弹框列出各热键，说明文字来自 `App::hotkey_named(说明, 组合, 回调)` / `hotkey_handle_named`（不给时显示组合文字）。批准后桌面记住，以后启动不再问；用户点取消则本次没有任何热键，下次启动再问。
 > 3. **组合归用户**：代码里写的组合只是建议，最终以用户在框里 / 系统设置里选的为准；桌面自己的快捷键优先（例如 Ubuntu 的 Ctrl+Alt+D 是「显示桌面」，同名热键收不到）。`HotkeyHandle::set` 改不了组合（打印一行提示），`set_enabled(false)` 只是不再调用回调。界面上别把组合写死成文字。
 > 4. **注册顺序即身份**：门户按注册顺序给热键编号（`hotkey-0`、`hotkey-1`…）记住用户的选择，调整顺序会让保存的组合对错热键，新增热键请加在末尾。
@@ -3309,9 +3309,10 @@ Windows、macOS 与 Linux（X11；Wayland 会话经 XWayland）均已支持—�
 （Linux 后端的取舍与验证方法见 `docs/LINUX_PORTING.md`）。
 
 Linux 的原生 Wayland 后端在 `wayland` feature 下（默认开），有窗口与呈现、键鼠输入、剪贴板
-（文本；**仅界面线程可用**，其它线程读写当空处理，见 `LINUX_PORTING.md` §8.3）与文件拖入、
-输入法（text-input-v3）、窗口装饰（合成器不画边框时自绘标题栏）、窗口唤起（xdg-activation-v1），
-已在 GNOME 42 上过真桌面回归清单，并在 Deepin 25 Treeland 上确认服务端装饰时不重复画标题栏。
+（文本与 PNG 图片，任何线程可用）、文件拖入与拖出、输入法（text-input-v3）、窗口装饰（合成器不画
+边框时自绘标题栏）、窗口唤起（xdg-activation-v1）、窗口图标（`xdg-toplevel-icon-v1`，没有时靠
+`.desktop`）、托盘与零窗口常驻、全局热键（GlobalShortcuts 门户），已在 GNOME 42 上过真桌面回归
+清单，并在 GNOME 50 与 Deepin 25 Treeland 上验过托盘、拖出等新增能力。
 目前仍默认不启用，须运行期设 `WINDUI_BACKEND=wayland` 才走它（选择规则与改为默认的条件见
 `LINUX_PORTING.md` §8.1）。下表的 Linux 列指 X11 后端：
 
@@ -3323,7 +3324,7 @@ Linux 的原生 Wayland 后端在 `wayland` feature 下（默认开），有窗�
 | 系统托盘 | ✓ | ✓ | ✓ StatusNotifierItem（X11 与原生 Wayland 后端；无托盘宿主时降级为无图标，通知照常） |
 | 全局热键（`App::hotkey` / `App::hotkey_handle`） | ✓ `RegisterHotKey` | ✓ Carbon `RegisterEventHotKey`（唯一免授权途径） | ✓ X11 后端根窗口 `GrabKey`；原生 Wayland 走 GlobalShortcuts 门户（需 `app_id` 与 `.desktop`、首次要用户批准、组合归用户，见「全局热键与启动即隐藏」） |
 | 多窗口（`EventCtx::open_window`，见 §8.8） | ✓ | ✓ 同语义 | ✓ 同语义 |
-| 文件拖出（`platform::drag_files` / `drag_files_with`，后者可到放下时才生成文件；示例 `examples/drag_out.rs`） | ✓ | ✓ `NSDraggingSession` + 嵌套事件循环。`before_drop` 在接收方首次读取路径时调用：Finder 在松手时读，个别程序悬停时就读，此时回调会提前 | ✓ X11 后端：XDND 源端，`before_drop` 时机同 macOS；默认提议复制，`allow_move` 时按住 Shift 提议移动；指针旁有拖动图像（文件名 + 个数），光标随主题显示可复制 / 移动 / 不可放；拖动期间本程序窗口不重绘。⚠ GNOME Wayland 会话里经 XWayland 拖到原生 Wayland 窗口（Nautilus、桌面）时，Mutter 一律向接收方声明「复制 / 移动 / 询问」，同一文件系统上文件管理器会直接**移走**源文件（`allow_move=false` 也拦不住），返回值仍是 `Copy`；要保住原件就拖临时副本或用 `drag_files_with` 现生成。原生 Wayland 后端：`wl_data_source` + `start_drag`，`before_drop` 时机同上；`allow_move` 时声明复制 / 移动，由合成器按修饰键协商（GNOME：按住 Shift 移动），拖动图像同 X11，拖动期间本程序窗口不重绘 |
+| 文件拖出（`platform::drag_files` / `drag_files_with`，后者可到放下时才生成文件；示例 `examples/drag_out.rs`） | ✓ | ✓ `NSDraggingSession` + 嵌套事件循环。`before_drop` 在接收方首次读取路径时调用：Finder 在松手时读，个别程序悬停时就读，此时回调会提前 | ✓ X11 后端：XDND 源端，`before_drop` 时机同 macOS；默认提议复制，`allow_move` 时按住 Shift 提议移动；指针旁有拖动图像（文件名 + 个数），光标随主题显示可复制 / 移动 / 不可放；拖动期间本程序窗口不重绘。⚠ GNOME Wayland 会话里经 XWayland 拖到原生 Wayland 窗口（Nautilus、桌面）时，Mutter 一律向接收方声明「复制 / 移动 / 询问」，同一文件系统上文件管理器会直接**移走**源文件（`allow_move=false` 也拦不住），返回值仍是 `Copy`；要保住原件就拖临时副本或用 `drag_files_with` 现生成。原生 Wayland 后端：`wl_data_source` + `start_drag`，`before_drop` 时机同上；`allow_move` 时声明复制 / 移动，由合成器按修饰键协商（GNOME：按住 Shift 移动），拖动图像同 X11，拖动期间本程序窗口不重绘。⚠ KDE 的 Dolphin 松手时先按复制收尾、再弹「移动 / 复制 / 链接」菜单，返回值总是 `Copy`；`allow_move` 时用户在菜单里选移动，源文件照样被移走——允许移动时别拿返回值判断原件还在不在 |
 | 文件图标（`platform::file_icon`） | ✓ `IShellItemImageFactory` | ✓ `NSWorkspace::iconForFile` | ✗ 恒返回 `None`（XDG 图标主题查找未实现） |
 | 零窗口常驻（`App::run_resident`） | ✓ | ✗ 打印错误，返回 `false` | ✓ X11 与原生 Wayland 后端（按 `WINDUI_BACKEND` 选），无可连的显示时返回 `false` |
 | 自绘标题栏右键系统菜单（`App::system_menu`，见 §5） | ✓ 默认开 | ✗ 不弹，`system_menu(true)` 也不弹。除 macOS 无此惯例外，更要紧的是它的平台层还不推送窗口状态（下一行），弹出来的菜单禁用态会说谎 | ✓ 默认开 |

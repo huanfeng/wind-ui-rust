@@ -13,14 +13,18 @@
 - **Wayland：`event::monitors()` 有值了**（issue #39）：原生 Wayland 后端绑定 `xdg-output`（没有时退回 `wl_output`），给出每块输出的逻辑位置、逻辑尺寸与缩放（模式像素 / 逻辑像素，分数缩放与旋转 90° 的输出都算得对），热插拔与运行期改缩放随事件更新。Wayland 没有主屏概念，第一块当主屏；协议不暴露面板占用的区域，`work_area` 等于整屏；窗口位置协议不给，`window_rect` 仍为 `None`。坐标是合成器的逻辑坐标，不是物理像素。诊断开关 `WINDUI_WAYLAND_DISABLE` 新增 `xdg-output`。
 - **Wayland：系统托盘与零窗口常驻**（issue #26、#39）：原生 Wayland 后端接上托盘（StatusNotifierItem，与 X11 后端同一份实现）与 `App::resident` / `run_resident()`；此前 `WINDUI_BACKEND=wayland` 下窗口模式的托盘被忽略、常驻模式被强制改走 XWayland。`platform::resident_available()` 随之按选定的后端探测。GNOME 50 Wayland（AppIndicator 扩展）上验过托盘开窗、显隐、菜单勾选、通知与退出。托盘实现了 SNI 的 `ProvideXdgActivationToken`：GNOME / KDE 随点击交来的激活令牌用于唤起已显示的窗口：GNOME 50 上实测，窗口被别的窗口盖住时点托盘也能提到前台并拿到焦点（自己申请的令牌没有点击凭据，GNOME 会拒）。注意 GNOME 的 AppIndicator 扩展在托盘带菜单时**单击弹菜单、双击才触发 `on_left_click`**，这是扩展的约定，应用无法改变。
 - **Wayland：全局热键**（issue #39）：原生 Wayland 后端的 `App::hotkey` / `hotkey_handle` 不再是空操作，改走 xdg-desktop-portal 的 GlobalShortcuts（GNOME 48+、KDE 5.27+）。首次运行桌面弹框请用户批准，之后记住；组合以用户选的为准（代码里的只是建议），`HotkeyHandle::set` 在这里改不了组合、只打印提示，`set_enabled(false)` 只是不再调用回调。门户随按键给的激活令牌用于唤起窗口，被盖住的窗口也能拿到焦点。GNOME 50 上实测批准、按键唤起 / 隐藏、被盖住时唤起、停用与失败提示。没有 GlobalShortcuts 的桌面上热键不注册并说明原因。
-- **Wayland：文件拖出**（issue #39）：原生 Wayland 后端的 `platform::drag_files` / `drag_files_with` 不再恒返回 `None`，改走 `wl_data_source` + `start_drag`：指针旁有拖动图像（同 X11），`allow_move` 时由合成器按修饰键协商移动（GNOME：Shift），结果按接收方最终执行的动作返回；拖回本程序自己的窗口也算放下，交给 `on_drop_files`。与 X11 一样，拖动期间本程序窗口不重绘。GNOME 50 上实测拖给 Nautilus（复制、Shift 移动）、Esc 取消、`before_drop` 现生成文件与拖回本窗口；Deepin 25 Treeland（wlroots 系）上实测拖给文件管理器与拖回本窗口（只交付一次）。Treeland 上 Shift 协商不出移动、Esc 取消不了拖动，属合成器行为，返回值与实际执行的动作一致。
+- **Wayland：文件拖出**（issue #39）：原生 Wayland 后端的 `platform::drag_files` / `drag_files_with` 不再恒返回 `None`，改走 `wl_data_source` + `start_drag`：指针旁有拖动图像（同 X11），`allow_move` 时由合成器按修饰键协商移动（GNOME：Shift），结果按接收方最终执行的动作返回；拖回本程序自己的窗口也算放下，交给 `on_drop_files`。与 X11 一样，拖动期间本程序窗口不重绘。GNOME 50 上实测拖给 Nautilus（复制、Shift 移动）、Esc 取消、`before_drop` 现生成文件与拖回本窗口；Deepin 25 Treeland（wlroots 系）上实测拖给文件管理器与拖回本窗口（只交付一次）。Treeland 上 Shift 协商不出移动、Esc 取消不了拖动，属合成器行为，返回值与实际执行的动作一致。KDE Plasma 6.6 上实测拖给 Dolphin；Dolphin 松手即按复制收尾、之后才弹移动 / 复制菜单，返回值总是 `Copy`，允许移动时别据此判断原件是否还在。
 - **`App::app_id(id)`**：应用标识（反向域名，与 `.desktop` 同名）。原生 Wayland 下作窗口 `app_id`（桌面据此对上 `.desktop`，任务栏显示应用名与图标），也是全局热键门户认应用的凭据；不设时用可执行文件名。X11 的 `WM_CLASS` 不变。
-- **`App::install_desktop_entry()`**：启动时找不到 `<app_id>.desktop` 就在 `~/.local/share/applications/` 写一个最小的（`NoDisplay`，已有的不碰），给免安装运行与开发期用；仅 Linux。
+- **`App::install_desktop_entry()`**：启动时找不到 `<app_id>.desktop` 就在 `~/.local/share/applications/` 写一个最小的（`NoDisplay`；别人装的不碰，windui 自己写的随内容更新），给免安装运行与开发期用；仅 Linux。
 - **`App::hotkey_named` / `App::hotkey_handle_named`**：注册热键时附一段给用户看的说明，原生 Wayland 的授权框与系统设置按它列出热键；其它平台忽略。
+- **Wayland：窗口图标**（issue #39）：原生 Wayland 后端不再忽略 `App::icon` / `Window::icon`。合成器有 `xdg-toplevel-icon-v1`（KDE Plasma 6.1+ 等）时按它报的尺寸（没报则 32/48/64，乘以窗口缩放）画好交给它；交出后等合成器确认就释放，进程里不留图标像素。没有这个协议的（GNOME、Deepin Treeland）只认 `.desktop` 的 `Icon=`，见「变更」里的 `install_desktop_entry`。
+- **Wayland：图片剪贴板**：原生 Wayland 后端的 `clipboard_get_image` / `clipboard_set_image` 接通，与 X11 后端一样交换 `image/png`（此前读恒为空、写恒失败）。
 - `Widget::debug_name()`：控件类型名，供转储使用，默认取实现类型名，一般无需覆盖。
 
 ### 变更
 
+- **`App::install_desktop_entry` 连图标一起写**：设了 `App::icon` 时把它画成 256 像素 PNG 存到 `~/.local/share/windui/icons/<app_id>.png`，`.desktop` 里填 `Icon=` 绝对路径——GNOME 等不支持窗口图标协议的桌面，任务栏与 Alt-Tab 才显示应用自己的图标。windui 写出的条目带 `X-Windui-Generated=true`，之后启动时内容有变（可执行文件挪了位置、换了图标）会重写；应用自己装的、用户目录里不带标记的、系统目录里的照旧不碰。
+- **Wayland：任何线程都能读写剪贴板**：此前只限界面线程，其它线程读到空、写不生效。剪贴板状态改为进程级，读别人的选区时由调用线程自己限时读，不需要界面线程配合。
 - **最大化键在窗口已最大化时画「还原」图标**：`Element::window_button(WindowButtonKind::Maximize)` 读平台推来的窗口状态，Windows / Linux 上无边框窗口的自绘标题栏与 Wayland 客户端标题栏都随之跟上；macOS 不推送窗口状态，仍为方框。
 - **Wayland 客户端标题栏按合成器能力给按钮**：合成器在 `wm_capabilities` 里没声明最小化 / 最大化的，标题栏不画对应按钮（此前照画、点了没反应）。
 - `platform::HotkeyBinding` 新增 `description` 字段，`WindowConfig` 新增 `app_id`、`install_desktop_entry` 字段（用结构体字面量构造它们的代码需补上）。
