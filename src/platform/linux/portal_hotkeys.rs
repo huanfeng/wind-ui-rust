@@ -158,7 +158,7 @@ fn index_of(id: &str) -> Option<usize> {
 }
 
 fn portal_thread(app_id: &str, specs: &[Spec], shared: &Shared) {
-    let conn = match Connection::session() {
+    let conn = match super::tray_sni::Bus::Session.connect() {
         Ok(c) => c,
         Err(e) => {
             eprintln!("[windui] 无法接入会话总线，全局热键不可用：{e}");

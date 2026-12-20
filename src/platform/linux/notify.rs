@@ -97,7 +97,7 @@ fn lock_tags(t: &SharedTags) -> std::sync::MutexGuard<'_, TagTable> {
 #[derive(Default)]
 struct ConnSlot {
     stopped: bool,
-    conn: Option<Connection>,
+    conn: Option<(Connection, super::tray_sni::Closer)>,
 }
 
 /// 监听线程的句柄。丢掉它 = 关闭监听连接 = 监听线程退出。
@@ -121,8 +121,8 @@ impl Drop for Listener {
             s.conn.take()
         };
         // 读套接字出错 → zbus 清空订阅 → 迭代器返回 None → 线程退出。
-        if let Some(c) = conn {
-            let _ = c.close();
+        if let Some((c, closer)) = conn {
+            closer.close(c);
         }
     }
 }
@@ -260,13 +260,15 @@ impl TestListener {
 /// 连不上总线 / 建不起订阅就直接退出（发送线程会报同一个错，这里不重复），
 /// 由 [`Notifier::send`] 在下次发通知时重试。
 fn listen(bus: Bus, tags: SharedTags, on_click: ClickFn, slot: Arc<Mutex<ConnSlot>>) {
-    let Ok(conn) = bus.connect() else { return };
+    let Ok((conn, closer)) = bus.connect_closable() else {
+        return;
+    };
     {
         let mut s = slot.lock().unwrap_or_else(|e| e.into_inner());
         if s.stopped {
             return;
         }
-        s.conn = Some(conn.clone());
+        s.conn = Some((conn.clone(), closer));
     }
     let Ok(rule) = (|| {
         Ok::<_, zbus::Error>(

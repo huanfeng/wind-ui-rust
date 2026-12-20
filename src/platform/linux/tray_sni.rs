@@ -55,12 +55,127 @@ pub(crate) enum Bus {
 }
 
 impl Bus {
+    /// 接入总线。Unix 套接字地址由我们自己同步连好再交给 zbus（见 [`unix_targets`]），
+    /// 其余地址（tcp 等，实际很少见）照常交给 zbus 解析。
     pub(crate) fn connect(&self) -> zbus::Result<Connection> {
-        match self {
-            Bus::Session => Connection::session(),
-            Bus::Address(a) => ConnectionBuilder::address(a.as_str())?.build(),
+        self.connect_closable().map(|(c, _)| c)
+    }
+
+    /// 同 [`connect`](Self::connect)，另给一个 [`Closer`]：要从别的线程叫醒阻塞在这条连接
+    /// 信号迭代器上的线程时用它，别用 `Connection::close`。
+    pub(crate) fn connect_closable(&self) -> zbus::Result<(Connection, Closer)> {
+        let addr = match self {
+            Bus::Session => session_address(),
+            Bus::Address(a) => a.clone(),
+        };
+        for target in unix_targets(&addr) {
+            if let Ok(stream) = target.connect() {
+                let spare = stream.try_clone().ok();
+                let conn = ConnectionBuilder::unix_stream(stream).build()?;
+                return Ok((conn, Closer(spare)));
+            }
+        }
+        let conn = match self {
+            Bus::Session => Connection::session()?,
+            Bus::Address(a) => ConnectionBuilder::address(a.as_str())?.build()?,
+        };
+        Ok((conn, Closer(None)))
+    }
+}
+
+/// 关一条总线连接（见 [`Bus::connect_closable`]）。
+///
+/// `Connection::close` 在 Linux 上同样把套接字的 `shutdown` 丢进 `blocking` 线程池执行——
+/// 第一次调用就会留下一个每 500ms 醒一次的线程（见 [`unix_targets`]）。我们自己连的套接字
+/// 留了一份副本，直接对它 `shutdown`：zbus 的读端读到 EOF，订阅随之结束，效果相同。
+pub(crate) struct Closer(Option<std::os::unix::net::UnixStream>);
+
+impl Closer {
+    pub(crate) fn close(self, conn: Connection) {
+        match self.0 {
+            Some(s) => {
+                let _ = s.shutdown(std::net::Shutdown::Both);
+            }
+            None => {
+                let _ = conn.close();
+            }
         }
     }
+}
+
+/// 会话总线地址：`DBUS_SESSION_BUS_ADDRESS`，没设时按惯例取 `$XDG_RUNTIME_DIR/bus`（同 zbus）。
+fn session_address() -> String {
+    if let Ok(a) = std::env::var("DBUS_SESSION_BUS_ADDRESS") {
+        return a;
+    }
+    match std::env::var("XDG_RUNTIME_DIR") {
+        Ok(dir) => format!("unix:path={dir}/bus"),
+        Err(_) => String::new(),
+    }
+}
+
+/// D-Bus 地址里的一个 Unix 套接字。
+#[derive(Debug, PartialEq, Eq)]
+enum UnixTarget {
+    Path(String),
+    Abstract(String),
+}
+
+impl UnixTarget {
+    fn connect(&self) -> std::io::Result<std::os::unix::net::UnixStream> {
+        use std::os::unix::net::{SocketAddr, UnixStream};
+        let stream = match self {
+            UnixTarget::Path(p) => UnixStream::connect(p)?,
+            UnixTarget::Abstract(name) => {
+                use std::os::linux::net::SocketAddrExt;
+                UnixStream::connect_addr(&SocketAddr::from_abstract_name(name.as_bytes())?)?
+            }
+        };
+        // zbus 要求非阻塞套接字（它自己的 `connect` 也是连好后这样设）。
+        stream.set_nonblocking(true)?;
+        Ok(stream)
+    }
+}
+
+/// 从 D-Bus 地址（`;` 分隔的多个候选，值可带 `%xx` 转义）里挑出 Unix 套接字，按出现顺序。
+///
+/// 为什么自己连：交给 zbus 的话，它用 `blocking` 线程池执行阻塞的 `connect`，池里的线程
+/// 用完不退出，此后每 500ms 醒一次、永远如此——托盘常驻的应用空闲时每秒多出 4 次唤醒，
+/// 违背「空闲零 CPU」。预先连好的套接字交给 `ConnectionBuilder::unix_stream`，建连与认证
+/// 就不再碰那个线程池（Linux 上客户端的 EXTERNAL 认证不走它）；关连接另有一处，见 [`Closer`]。
+fn unix_targets(addr: &str) -> Vec<UnixTarget> {
+    addr.split(';')
+        .filter_map(|entry| {
+            let params = entry.trim().strip_prefix("unix:")?;
+            params.split(',').find_map(|kv| {
+                let (k, v) = kv.split_once('=')?;
+                let v = unescape(v)?;
+                match k {
+                    "path" => Some(UnixTarget::Path(v)),
+                    "abstract" => Some(UnixTarget::Abstract(v)),
+                    _ => None,
+                }
+            })
+        })
+        .collect()
+}
+
+/// D-Bus 地址值的 `%xx` 反转义。格式不对返回 `None`（交给 zbus 去报错）。
+fn unescape(v: &str) -> Option<String> {
+    let b = v.as_bytes();
+    let mut out = Vec::with_capacity(b.len());
+    let mut i = 0;
+    while i < b.len() {
+        if b[i] == b'%' {
+            let hex = std::str::from_utf8(b.get(i + 1..i + 3)?).ok()?;
+            out.push(u8::from_str_radix(hex, 16).ok()?);
+            i += 3;
+        } else {
+            out.push(b[i]);
+            i += 1;
+        }
+    }
+    String::from_utf8(out).ok()
 }
 
 /// 总线上是否有 StatusNotifierWatcher。连不上总线也算没有。
@@ -495,7 +610,7 @@ struct SniLink {
 #[derive(Default)]
 struct WatchSlot {
     stopped: bool,
-    conn: Option<Connection>,
+    conn: Option<(Connection, Closer)>,
 }
 
 impl Drop for SniLink {
@@ -509,8 +624,8 @@ impl Drop for SniLink {
             slot.stopped = true;
             slot.conn.take()
         };
-        if let Some(c) = conn {
-            let _ = c.close();
+        if let Some((c, closer)) = conn {
+            closer.close(c);
         }
     }
 }
@@ -818,7 +933,7 @@ fn tray_thread(
 /// 专职线程（重新）登记；在场状态翻转时经 [`TrayEvent::Availability`] 通知 UI 线程。
 /// 用独立连接，免得它阻塞在迭代器上时拖住专职线程的连接生命周期（专职线程退出即释放服务名）。
 fn watch_watcher(bus: Bus, shared: Arc<Shared>, tx: Sender<SniCmd>, slot: Arc<Mutex<WatchSlot>>) {
-    let Ok(conn) = bus.connect() else {
+    let Ok((conn, closer)) = bus.connect_closable() else {
         return; // 总线连不上：专职线程会报，这里不重复
     };
     // 把连接交给 SniLink，drop 时由它关连接来叫醒下面的信号迭代器；已叫停就直接退。
@@ -827,7 +942,7 @@ fn watch_watcher(bus: Bus, shared: Arc<Shared>, tx: Sender<SniCmd>, slot: Arc<Mu
         if s.stopped {
             return;
         }
-        s.conn = Some(conn.clone());
+        s.conn = Some((conn.clone(), closer));
     }
     let Ok(proxy) = DBusProxy::new(&conn) else {
         return;
@@ -866,6 +981,28 @@ mod tests {
     use super::*;
     use crate::platform::tray::TrayMenuItem;
     use crate::signal::signal;
+
+    #[test]
+    fn unix_socket_addresses_are_extracted_in_order_and_unescaped() {
+        use UnixTarget::*;
+        assert_eq!(
+            unix_targets("unix:path=/run/user/1000/bus"),
+            vec![Path("/run/user/1000/bus".into())]
+        );
+        assert_eq!(
+            unix_targets("unix:abstract=/tmp/dbus-x,guid=ab12;unix:path=/tmp/my%20bus"),
+            vec![Abstract("/tmp/dbus-x".into()), Path("/tmp/my bus".into())]
+        );
+        // guid 写在前面也认；tcp 之类不归我们连（交给 zbus）。
+        assert_eq!(
+            unix_targets("unix:guid=ab,path=/a;tcp:host=localhost,port=1"),
+            vec![Path("/a".into())]
+        );
+        assert!(unix_targets("tcp:host=localhost,port=1").is_empty());
+        assert!(unix_targets("").is_empty());
+        // 转义写坏了不猜：跳过这一项。
+        assert!(unix_targets("unix:path=/a%2").is_empty());
+    }
 
     #[test]
     fn rgba_to_sni_argb_network_order() {

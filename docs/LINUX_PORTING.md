@@ -207,8 +207,14 @@ XDND 往返（拖到 `drag_out` 自己的窗口上则走本地放下路径）。
   通知 id 入表前到达的 `ActionInvoked` 会被忽略——都要求用户在弹出后毫秒内点击，真人不可达。
 - **空闲零 CPU**：D-Bus 收发在 zbus 内部线程，处理函数把事件入队并写**唤醒管道**
   （`sys::wake`，本就在 `poll(2)` 集合里）；UI 线程睡在 `poll` 上被内核唤醒，不轮询。
-  UI → D-Bus 的信号 / 通知经 `mpsc` 交给专职线程，线程阻塞在 `recv()`。实测常驻进程空闲
-  5 秒各线程的上下文切换计数为 0 增量。
+  UI → D-Bus 的信号 / 通知经 `mpsc` 交给专职线程，线程阻塞在 `recv()`。
+  **总线连接自己连**（`Bus::connect`）：Unix 套接字地址先同步连好，再经
+  `ConnectionBuilder::unix_stream` 交给 zbus。交给 zbus 自己连的话，它在 `blocking` 线程池里做
+  阻塞 `connect`，池里的线程用完不退出、此后每 500ms 醒一次（`blocking` 1.7 只在线程数超过上限时
+  才收线程）——每条连接多出两个线程、每秒 4 次唤醒。`Connection::close` 同样走那个池，所以要
+  叫醒信号迭代器上的线程时（托盘移除、通知监听收尾）不调它，而是对自己连的套接字副本
+  `shutdown`（`Closer`）。2026-12-20 在 GNOME 50 上实测：改前 `blocking-1/2` 各 20 次 / 10 秒，
+  改后托盘、热键示例与发过通知之后，所有线程空闲 10 秒主动切换 0 次。
 - **回调仍在 UI 线程**：菜单标签 / 勾选态绑的是线程局部 `Signal`，每轮事件循环末尾快照进
   共享状态（变了才发 `LayoutUpdated`），D-Bus 线程只读快照。
 - **降级**：没有会话总线或没有 `StatusNotifierWatcher`（未装 AppIndicator 扩展的 GNOME、
