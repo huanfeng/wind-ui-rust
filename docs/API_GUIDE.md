@@ -1173,7 +1173,7 @@ App::new("…", w, h).frameless().content(Element::col().fill().child(title_bar)
 - `App::frameless()` 去掉系统标题栏，客户区铺满整窗，**保留 Aero 吸附/缩放/投影**（WM_NCCALCSIZE + WS_THICKFRAME + DwmExtendFrameIntoClientArea）。
 - `Element::window_drag()` 标记拖动区（自定义标题栏）：命中非交互区拖窗、命中可聚焦控件（按钮/输入）则不拖、交控件处理。
   判定**沿父链自内向外，先遇到谁听谁**：可聚焦节点算交互控件、`window_drag` 算拖动区。故拖动区里放 `.clickable()` 容器是安全的——容器内的文字、图标一并算交互区（这些子节点自己不可聚焦，只看落定节点的话会被判成拖窗，表现为"只有文字周围的空隙能点"）。反过来，可聚焦容器里再嵌一条 `window_drag` 也成立：内层更具体，拖动区赢。
-- `Element::window_button(WindowButtonKind::{Minimize,Maximize,Close})`：自绘标准图标 + hover/press（关闭键 hover 转红）；图标色取 `.fg()`（深色标题栏用 `.fg(WHITE)`）。点击调 `EventCtx::minimize()/toggle_maximize()/request_close()`——关闭键与系统 × 同走关闭决策链，`on_close_request` 一样拦得住（见 §8.7）。
+- `Element::window_button(WindowButtonKind::{Minimize,Maximize,Close})`：自绘标准图标 + hover/press（关闭键 hover 转红）；窗口已最大化时最大化键自动画成「还原」图标（读 `event::window_state()`；Windows、Linux 两个后端生效，macOS 不推送窗口状态、恒为方框，见 §11 平台表）；图标色取 `.fg()`（深色标题栏用 `.fg(WHITE)`）。点击调 `EventCtx::minimize()/toggle_maximize()/request_close()`——关闭键与系统 × 同走关闭决策链，`on_close_request` 一样拦得住（见 §8.7）。
 - **全包式（按钮吃满整条标题栏、关闭键落在窗口圆角上）** 是系统标题栏的样子，也是所有示例的做法。两个条件都由布局决定，不必改控件：
   - 标题栏 row 写 `cross(Align::Stretch)`。控件 `measure` 报的是 32 高（近 Windows 默认），`Align::Center` 会让它照此高度浮在条中间，只有 Stretch 才用容器高度覆盖它。
   - **内边距挂在左侧内容的子容器上，不要挂在标题栏 row 上**。挂 row 上是四周一起缩，最右那枚按钮被推离窗口边，圆角处露出一块标题栏底色。左侧内容记得在自己那层重新 `cross(Align::Center)`，否则 logo 与文字会被 Stretch 拉变形。

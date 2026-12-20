@@ -812,9 +812,12 @@ fn build_decoration(
         let title_sig = crate::signal::signal(title.to_string());
         let fg = crate::signal::signal(Role::Text);
         let button = |k| Element::window_button(k).fg_role_signal(fg);
-        let mut buttons = Element::row().child(button(K::Minimize));
+        // 合成器不支持的操作不给按钮（Wayland `wm_capabilities`，平台层推来的窗口状态里）。
+        let ws = crate::event::window_state;
+        let mut buttons =
+            Element::row().child(button(K::Minimize).visible_when(move || ws().minimizable));
         if maximizable {
-            buttons = buttons.child(button(K::Maximize));
+            buttons = buttons.child(button(K::Maximize).visible_when(move || ws().maximizable));
         }
         buttons = buttons.child(button(K::Close));
         let bar = Element::stack()
@@ -5160,6 +5163,73 @@ mod tests {
         );
         drop(content);
         crate::sync::reset_pumps();
+    }
+
+    /// 客户端装饰标题栏跟平台推来的窗口状态走：已最大化时最大化键画「还原」，合成器不支持
+    /// 的操作（Wayland `wm_capabilities`）不给按钮、让出位置。
+    #[test]
+    fn decoration_follows_window_state_restore_glyph_and_capabilities() {
+        use crate::event::WindowState;
+        use crate::platform::AppHandler;
+        use crate::render::PixmapTarget;
+        use tiny_skia::Pixmap;
+
+        const W: i32 = 400;
+        let theme_src = ThemeHandle::new(Rc::new(Theme::default()));
+        let ops: HotkeyOpQueue = Rc::new(RefCell::new(Vec::new()));
+        let mut d = build_decoration(&theme_src, &ops, "标题", true);
+        let h = d.handler.as_mut();
+        h.set_scale(1.0);
+        let mut pm = Pixmap::new(W as u32, DECORATION_HEIGHT as u32).unwrap();
+        let state = |maximized, maximizable, minimizable| WindowState {
+            maximized,
+            minimized: false,
+            visible: true,
+            maximizable,
+            minimizable,
+            fullscreen: false,
+        };
+        // 平台层推完状态后安排整条重画（wayland `Win::push_state`）。
+        let frame = |h: &mut dyn AppHandler, pm: &mut Pixmap, st: WindowState| {
+            h.on_window_state(st);
+            h.request_full_frame();
+            h.render(
+                &mut PixmapTarget { pixmap: pm },
+                Size::new(W, DECORATION_HEIGHT),
+            );
+        };
+        // 最大化键所在的 46×32 格子的像素。
+        let max_cell = |pm: &Pixmap| -> Vec<u8> {
+            let mut v = Vec::new();
+            for y in 0..32u32 {
+                for x in (W - 92) as u32..(W - 46) as u32 {
+                    v.push(pm.pixel(x, y).unwrap().red());
+                }
+            }
+            v
+        };
+        let y = 16;
+        let (max, min) = (W - 46 - 23, W - 92 - 23);
+
+        frame(h, &mut pm, state(false, true, true));
+        let normal = max_cell(&pm);
+        frame(h, &mut pm, state(true, true, true));
+        let restored = max_cell(&pm);
+        assert_ne!(normal, restored, "已最大化时最大化键换成还原图标");
+        frame(h, &mut pm, state(false, true, true));
+        assert_eq!(max_cell(&pm), normal, "还原后图标换回来");
+
+        // 合成器不支持最大化：最大化键让位，最小化键挪到它原来的位置。
+        frame(h, &mut pm, state(false, false, true));
+        assert!(h.interactive_at(Point::new(max, y)), "最小化键补到这里");
+        assert!(
+            h.window_drag_at(Point::new(min, y)),
+            "原最小化键的位置成了拖动区"
+        );
+        // 两样都不支持：只剩关闭键。
+        frame(h, &mut pm, state(false, false, false));
+        assert!(h.window_drag_at(Point::new(max, y)));
+        assert!(h.interactive_at(Point::new(W - 23, y)), "关闭键恒在");
     }
 
     /// 客户端装饰标题栏：按钮发对应窗口操作、空白处是拖动区，视觉跟主题与激活态走。

@@ -1,6 +1,6 @@
 //! 自定义标题栏窗口按钮：最小化 / 最大化-还原 / 关闭。
 //!
-//! 自绘标准图标（最小化=横线、最大化=方框、关闭=叉），hover/press 三态
+//! 自绘标准图标（最小化=横线、最大化=方框、已最大化时=两个错叠的方框（还原）、关闭=叉），hover/press 三态
 //! （关闭键 hover 转 Windows 红、图标转白）。点击调对应窗口操作：
 //! `EventCtx::minimize()` / `toggle_maximize()` / `request_close()`。
 //! 仅在 `App::frameless()` 自定义标题栏中有意义。
@@ -140,6 +140,16 @@ impl Widget for WindowButton {
         match self.kind {
             WindowButtonKind::Minimize => {
                 canvas.draw_line(l, cy as f32, r, cy as f32, 1.0, &paint);
+            }
+            // 已最大化：画「还原」（前方一个小方框，后方露出另一个的上、右两边），与
+            // Windows / GNOME 的惯例一致。状态取平台推来的窗口状态快照（paint 期间有效）。
+            WindowButtonKind::Maximize if crate::event::window_state().maximized => {
+                let s = (GLYPH - 2) as f32;
+                canvas.stroke_round_rect(l, t + 2.0, s, s, 0.0, 1.0, &paint);
+                canvas.draw_line(l + 2.0, t + 2.0, l + 2.0, t, 1.0, &paint);
+                canvas.draw_line(l + 2.0, t, r, t, 1.0, &paint);
+                canvas.draw_line(r, t, r, b - 2.0, 1.0, &paint);
+                canvas.draw_line(r, b - 2.0, l + s, b - 2.0, 1.0, &paint);
             }
             WindowButtonKind::Maximize => {
                 canvas.stroke_round_rect(l, t, GLYPH as f32, GLYPH as f32, 0.0, 1.0, &paint);

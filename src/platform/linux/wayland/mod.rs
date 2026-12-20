@@ -560,6 +560,18 @@ impl Win {
             fullscreen: self.state.fullscreen,
         }
     }
+
+    /// 把窗口状态推给宿主，有客户端标题栏的也推给它：最大化按钮画「还原」、合成器不支持的
+    /// 按钮（`wm_capabilities`）不显示，都读这份状态。
+    fn push_state(&mut self) {
+        let st = self.window_state();
+        self.handler.on_window_state(st);
+        if let Some(d) = self.deco.as_mut() {
+            d.host.handler.on_window_state(st);
+            d.needs_paint = true;
+            d.fresh = true;
+        }
+    }
 }
 
 /// 指针设备及其跨事件状态。
@@ -1295,7 +1307,7 @@ impl Wl {
             if !w.state.maximized && !w.state.fullscreen {
                 w.floating.1 = csd::rebar(w.floating.1, old_bar, bar);
             }
-            w.handler.on_window_state(w.window_state());
+            w.push_state();
         }
         // 只认当前角色：隐藏再显示换过一套角色对象，旧的那套在队列里残留的事件要丢掉，
         // 拿新角色去 ack 旧 serial 是协议错误。
@@ -1324,7 +1336,7 @@ impl Wl {
         }
         let old = std::mem::replace(&mut w.state, st);
         if old.maximized != st.maximized || old.fullscreen != st.fullscreen || first {
-            w.handler.on_window_state(w.window_state());
+            w.push_state();
         }
         if old.activated != st.activated {
             if st.activated {

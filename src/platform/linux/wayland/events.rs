@@ -263,7 +263,7 @@ impl Dispatch<xdg_toplevel::XdgToplevel, u32> for Wl {
             xdg_toplevel::Event::WmCapabilities { capabilities } => {
                 let w = &mut state.windows[i];
                 w.caps = parse_caps(&capabilities);
-                w.handler.on_window_state(w.window_state());
+                w.push_state();
             }
             xdg_toplevel::Event::Close => state.request_close(*key),
             _ => {}

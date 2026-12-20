@@ -21,6 +21,8 @@
 
 ### 变更
 
+- **最大化键在窗口已最大化时画「还原」图标**：`Element::window_button(WindowButtonKind::Maximize)` 读平台推来的窗口状态，Windows / Linux 上无边框窗口的自绘标题栏与 Wayland 客户端标题栏都随之跟上；macOS 不推送窗口状态，仍为方框。
+- **Wayland 客户端标题栏按合成器能力给按钮**：合成器在 `wm_capabilities` 里没声明最小化 / 最大化的，标题栏不画对应按钮（此前照画、点了没反应）。
 - `platform::HotkeyBinding` 新增 `description` 字段，`WindowConfig` 新增 `app_id`、`install_desktop_entry` 字段（用结构体字面量构造它们的代码需补上）。
 - `WindowConfig::screenshot_clicks` 的元素类型由 `(i32, i32)` 改为 `ScreenshotClick`（`At(x, y)` / `On(文字)`），并新增 `screenshot_dump_tree` 字段。
 

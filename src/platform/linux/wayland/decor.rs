@@ -196,12 +196,14 @@ impl Wl {
                 None => return false,
             }
         }
+        let st = w.window_state();
         if let Some(d) = w.deco.as_mut() {
             d.on = on;
             d.needs_paint = true;
             d.hover = false;
             d.captured = false;
             (d.host.set_active)(w.state.activated);
+            d.host.handler.on_window_state(st);
         }
         w.fresh = true;
         w.needs_paint = true;
@@ -270,6 +272,7 @@ impl Wl {
                     let mut nd = Deco::new(h, w.scale.factor);
                     nd.on = true;
                     (nd.host.set_active)(w.state.activated);
+                    nd.host.handler.on_window_state(w.window_state());
                     w.deco = Some(nd);
                 }
                 None => w.deco = None,
