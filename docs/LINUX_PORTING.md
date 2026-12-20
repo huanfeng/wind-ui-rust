@@ -248,10 +248,10 @@ XDND 往返（拖到 `drag_out` 自己的窗口上则走本地放下路径）。
 
 ## 8. Wayland 原生后端
 
-分五个阶段落地，2026-10-04 全部完成，并在 GNOME 42 Wayland 会话（192.168.5.55，fcitx5）上过了
+分五个阶段落地，2026-10-04 全部完成，并在 GNOME 42 Wayland 会话（Ubuntu 22.04 虚拟机，fcitx5）上过了
 真桌面回归清单（§8.10）：窗口与呈现；指针、键盘、光标、HiDPI、无边框拖动 / 缩放；剪贴板（文本）
 与文件拖入；输入法（text-input-v3）；窗口装饰（服务端装饰协商 + 客户端标题栏）与模态对话框登记。
-2026-10-04 又在 Deepin 25 Treeland（192.168.5.50，服务端装饰）上确认标题栏只有合成器画的一条。
+2026-10-04 又在 Deepin 25 Treeland（服务端装饰）上确认标题栏只有合成器画的一条。
 **未实测**：ibus。
 
 > ⚠ **默认不启用**：只有 `WINDUI_BACKEND=wayland` 才走它，其余情况 Wayland 会话照旧经
@@ -281,7 +281,7 @@ XDND 往返（拖到 `drag_out` 自己的窗口上则走本地放下路径）。
 
 - **全局热键换了机制**：XWayland 下 `GrabKey` 只在本程序有焦点时生效；原生 Wayland 下走
   GlobalShortcuts 门户（§8.8），真正全局，但要 `app_id` + `.desktop`、首次要用户批准、组合归用户。
-  没有 GlobalShortcuts 的桌面（sway 等）上热键不注册。
+  没有 GlobalShortcuts 的桌面（sway、Deepin 25 Treeland 等）上热键不注册，标准错误打一行原因。
 - **剪贴板仅界面线程**：其它线程读写当空（XWayland 下任何线程可用）。
 - **窗口坐标 / 居中、是否最小化**：协议不提供，`centered` 无效、`minimized` 恒 false。显示器列表
   `event::monitors()` 例外：由 `xdg-output` + `wl_output` 事件得出（逻辑坐标，`screen.rs`），
@@ -293,7 +293,7 @@ XDND 往返（拖到 `drag_out` 自己的窗口上则走本地放下路径）。
   拿令牌换焦点（§8.3）。合成器的防抢焦点策略决定成不成：令牌来自桌面启动器或本应用近期输入时
   一般会给焦点；两者都没有时合成器多半只把窗口标成「需要注意」（GNOME 弹「已就绪」通知），
   不像 XWayland 下那样直接到前台。
-- **文件拖出**：两个后端都有了（原生 Wayland 2026-12-19 在 GNOME 50 上验过拖给 Nautilus、Shift 移动、Esc 取消、拖回本窗口；wlroots 系还没在真桌面上跑过）。**primary selection（中键粘贴）** 在两条路上都没有，不算回退。
+- **文件拖出**：两个后端都有了（原生 Wayland 2026-12-19 在 GNOME 50 上验过拖给 Nautilus、Shift 移动、Esc 取消、拖回本窗口；2026-12-20 在 Deepin 25 Treeland（wlroots 系）上验过拖给文件管理器、拖回本窗口只交付一次。Treeland 上 Shift 协商不出移动、结果如实是 Copy；Esc 也取消不了拖动，松手照常放下——都是合成器行为）。**primary selection（中键粘贴）** 在两条路上都没有，不算回退。
 - 默认后端一变，所有下游应用同时换路径：建议先在 CHANGELOG 里公告一个版本，留出
   `WINDUI_BACKEND=x11` 作为逃生口。
 
@@ -778,7 +778,7 @@ LD_LIBRARY_PATH=$PWD/root/usr/lib/x86_64-linux-gnu:$HOME/.local/weston/root/usr/
   最大化的正向结果要在 weston（无输入，靠脚本化 `ctx.toggle_maximize` 验）或真桌面看。
 - `swaymsg output HEADLESS-1 scale 1.5` 即可验运行期换 DPI；`grim` 抓的是物理像素整屏。
 
-**GNOME 42（192.168.5.55）上抓屏**：`org.gnome.Shell.Screenshot` 对非白名单调用方返回
+**GNOME 42 上抓屏**：`org.gnome.Shell.Screenshot` 对非白名单调用方返回
 AccessDenied；门户 `Screenshot`（`interactive: false`）能出图，但**每次都会在对方桌面弹一个
 「Share this screenshot」确认框**且不会自己消失——远程无人值守时别用，或事后
 `systemctl --user restart xdg-desktop-portal-gnome` 收掉。屏保熄屏时抓到的是全黑：先
@@ -818,7 +818,7 @@ AccessDenied；门户 `Screenshot`（`interactive: false`）能出图，但**每
 
 ### 8.9 真桌面验证环境
 
-- **192.168.5.55**：Ubuntu 22.04，GNOME Shell 42.9 **Wayland 会话**，输入法 fcitx5。Mutter 42
+- **Ubuntu 22.04 虚拟机**：GNOME Shell 42.9 **Wayland 会话**，输入法 fcitx5。Mutter 42
   **没有** `fractional-scale-v1` / `cursor-shape-v1` / `xdg-dialog-v1` / `xdg-decoration`——恰好
   覆盖各项的**回退路径**（整数缩放、光标主题、无对话框登记、必须客户端标题栏）；这些新协议的
   **正向路径**靠 sway / weston headless 与更新的桌面补验，不能以这台机器的结果声称已覆盖。
@@ -829,11 +829,17 @@ AccessDenied；门户 `Screenshot`（`interactive: false`）能出图，但**每
   显卡 + 直通物理显卡」而禁用 Wayland——登录界面没有齿轮、只能进 Xorg，重启也一样。症状是
   `/run/udev/gdm-machine-has-{virtual-gpu,hardware-gpu,hybrid-graphics}` 三个标记同时存在。该机
   已用 `sudo ln -s /dev/null /etc/udev/rules.d/61-gdm.rules` 屏蔽这套规则。
-- **192.168.5.50**：Deepin 25，Treeland 合成器。用来验「服务端装饰时不重复画标题栏」与
+- **Deepin 25 虚拟机**：Treeland 合成器（wlroots 系）。用来验「服务端装饰时不重复画标题栏」与
   `xdg-dialog-v1` 的正向路径。登录管理器默认是 LightDM（只列 X11 的 deepin 会话），Treeland 要换
   成 DDM：`sudo systemctl start replace-lightdm-with-ddm.service`（回退：`sudo systemctl disable --now
   ddm.service && sudo systemctl enable --now lightdm.service`）。该机虚拟显卡 bochs-drm 无 3D，
   `treeland.sh` 会自动退到 pixman 软件渲染，可用。2026-10-04 实测服务端装饰下标题栏只有一条。
+  DDM 没有自动登录，换完要人在控制台登一次。会话的 Wayland 套接字叫 `treeland.socket`
+  （`WAYLAND_DISPLAY=treeland.socket`）。Treeland 有 `zwlr_screencopy`（`grim` 能截屏）与
+  `zwp_virtual_keyboard`，但**没有** `zwlr_virtual_pointer`，`wlrctl` 之类动不了指针：远程驱动界面
+  改用内核 uinput（python3-evdev 以 root 建一个绝对坐标的触控板设备 + 一个键盘设备，坐标按输出的
+  逻辑尺寸换算），合成器把它当真实输入，点击带有效 serial，拖出这类要按下 serial 的操作也能测。
+  该机 glibc 2.38，比开发机旧，二进制要在机器上编。
 - 远程无人值守时别在这两台机器上弹界面（抓屏门户的确认框会留在对方桌面，见 §8.7 末）。
 - **Ubuntu 26.04 虚拟机**（2026-12）：GNOME Shell 50.1 Wayland 会话，装有 AppIndicator 扩展（托盘
   可见），glibc 与开发机相同，本机编的二进制直接拷过去跑。在它的会话里跑程序需要
@@ -858,7 +864,7 @@ AccessDenied；门户 `Screenshot`（`interactive: false`）能出图，但**每
 
 **状态**：2026-10-04 在 GNOME 42 + fcitx5 上全部通过（输入法项用 fcitx5）；**ibus 未测**（该机
 默认输入法是 fcitx5，需要时 `im-config -n ibus` 补测；此句指第 1–21 项）；第 22、23 项 2026-10-04、
-第 24 项的 Wayland 后端一项 2026-10-05、X11 后端 2026-10-07 在 GNOME 42（glib 2.72）上通过；Deepin Treeland 上第 21 项的「不重复画标题栏」已过（2026-10-04），其余项未在 Treeland 上逐项过。
+第 24 项的 Wayland 后端一项 2026-10-05、X11 后端 2026-10-07 在 GNOME 42（glib 2.72）上通过；Deepin Treeland 上第 21 项的「不重复画标题栏」已过（2026-10-04）；2026-12-20 又在 Treeland 上过了文件拖出（拖给文件管理器、拖回本窗口）、托盘（左键唤起、原生右键菜单含勾选与分隔线）、通知、热键无门户时的提示，以及托盘 / 通知后各线程空闲零唤醒，其余项未在 Treeland 上逐项过。
 
 *窗口、输入与缩放*
 1. 点击、打字、长按重复（速率跟随系统设置）、快捷键（Ctrl+A / C / V）。
