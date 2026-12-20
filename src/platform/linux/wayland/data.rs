@@ -24,9 +24,10 @@
 //! 事件才释放：万一合成器是异步回发选区、判错了，随后到来的自家选区还能把它认回来——判错的
 //! 代价只是多留一个 source，而不是丢掉这次复制。
 //!
-//! 剪贴板状态放在事件循环线程的 thread-local 里：`ClipboardProvider` 是个无状态的单元类型、
-//! 碰不到 `Wl`，而 `QueueHandle<Wl>` 也不宜跨线程。其它线程读写剪贴板时记警告并当空处理
-//! （X11 后端有独立的剪贴板线程，任何线程都能用，这是两边的差异）。
+//! 剪贴板状态是进程级的 `Mutex`（`ClipboardProvider` 是个无状态的单元类型、碰不到 `Wl`）：
+//! 协议对象、连接与 `QueueHandle` 都能跨线程用，所以**任何线程**都能读写剪贴板，不必经界面
+//! 线程转手——事件仍在界面线程的队列上分发。锁只在取值 / 改账时持有，读管道期间不占着，
+//! 读别人的选区时调用线程自己限时读。写用的是界面线程记下的最近输入 serial。
 //!
 //! 与 X11 的另一处差异：Wayland 没有剪贴板管理器协议，**应用退出后复制的内容随之消失**
 //! （除非桌面自带剪贴板管理器接管，GNOME / KDE 通常有）。
@@ -43,8 +44,10 @@
 //! 就放弃。读的期间目标窗口关了，读完也不交付、不 `finish`。
 //!
 //! 文件拖出在 `drag_out`。不做：primary selection（中键粘贴，`zwp_primary_selection`）。
+//!
+//! 图片与文本同一套：source 的内容是 [`Payload`]，图片只声明 `image/png`，读时挑 offer 里的
+//! `image/png`。同一时刻剪贴板里只有一种内容（与 X11 后端一致）。
 
-use std::cell::RefCell;
 use std::fs::File;
 use std::io::{ErrorKind, Read, Write};
 use std::os::fd::{AsFd, AsRawFd, OwnedFd, RawFd};
@@ -89,6 +92,50 @@ const OFFER_MIMES: [&str; 5] = [
 const MARKER: &str = "application/x-windui-source;token=";
 
 const URI_LIST: &str = "text/uri-list";
+
+/// 图片只交换 PNG：与 X11 后端、Windows / macOS 的剪贴板图片同一格式，浏览器、截图工具、
+/// 图像编辑器都认。
+const PNG_MIME: &str = "image/png";
+
+/// 一个 source 提供的内容：文本或 PNG（同一时刻只有一种，与 X11 后端一致）。
+#[derive(Clone)]
+enum Payload {
+    Text(Arc<str>),
+    Png(Arc<[u8]>),
+}
+
+impl Payload {
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Text(t) => t.as_bytes(),
+            Self::Png(b) => b,
+        }
+    }
+
+    /// 应答别人以 `mime` 来读：文本 source 对它声明的任一文本 MIME 都回 UTF-8；PNG source 只回
+    /// `image/png`。不该回的（含我们的私有标记 MIME）返回 `None`，调用方关掉 fd 即可。
+    fn answer(&self, mime: &str) -> Option<Self> {
+        match self {
+            Self::Text(_) if !mime.starts_with(MARKER) => Some(self.clone()),
+            Self::Png(_) if mime.eq_ignore_ascii_case(PNG_MIME) => Some(self.clone()),
+            _ => None,
+        }
+    }
+
+    fn mimes(&self) -> &'static [&'static str] {
+        match self {
+            Self::Text(_) => &OFFER_MIMES,
+            Self::Png(_) => &[PNG_MIME],
+        }
+    }
+
+    fn same_kind(&self, other: &Self) -> bool {
+        matches!(
+            (self, other),
+            (Self::Text(_), Self::Text(_)) | (Self::Png(_), Self::Png(_))
+        )
+    }
+}
 
 /// 文本的编码。
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -328,12 +375,12 @@ fn offer_mimes(offer: &wl_data_offer::WlDataOffer) -> Vec<String> {
 /// `set_selection`（见 [`reuse_source`]）。
 pub(super) struct SourceData {
     id: u64,
-    text: Mutex<Arc<str>>,
+    data: Mutex<Payload>,
 }
 
 impl SourceData {
-    fn text(&self) -> Arc<str> {
-        match self.text.lock() {
+    fn payload(&self) -> Payload {
+        match self.data.lock() {
             Ok(t) => t.clone(),
             Err(p) => p.into_inner().clone(),
         }
@@ -393,7 +440,7 @@ impl PendingDrop {
     }
 }
 
-// ── 剪贴板状态（事件循环线程的 thread-local） ────────────────────────────────
+// ── 剪贴板状态（进程级，任何线程可读写） ──────────────────────────────────────
 
 struct Clip {
     conn: Connection,
@@ -421,12 +468,12 @@ struct Clip {
 }
 
 impl Clip {
-    fn source_text(&self, id: u64) -> Option<Arc<str>> {
+    fn source_payload(&self, id: u64) -> Option<Payload> {
         self.sources
             .iter()
             .filter_map(|s| s.data::<SourceData>())
             .find(|d| d.id == id)
-            .map(SourceData::text)
+            .map(SourceData::payload)
     }
 
     fn destroy_source(&mut self, id: u64) {
@@ -442,20 +489,22 @@ impl Clip {
 
 struct Outgoing {
     file: File,
-    data: Arc<str>,
+    data: Payload,
     written: usize,
     /// 最近一次有进展的时刻。
     progress: Instant,
 }
 
-thread_local! {
-    static CLIP: RefCell<Option<Clip>> = const { RefCell::new(None) };
-}
+/// 剪贴板状态，进程级：任何线程都能读写剪贴板（协议对象与连接都可跨线程使用）。
+/// 锁只在取值 / 改账时持有，读管道、等应答期间不占着。
+static CLIP: Mutex<Option<Clip>> = Mutex::new(None);
 
-/// 进程里有 Wayland 剪贴板在用（某个线程上）。其它线程据此知道「不该回落 X11」。
+/// 进程里有 Wayland 剪贴板在用。读写据此决定走这里还是回落 X11。
 static ACTIVE: AtomicBool = AtomicBool::new(false);
 
-static OFF_THREAD_WARNED: AtomicBool = AtomicBool::new(false);
+fn clip() -> std::sync::MutexGuard<'static, Option<Clip>> {
+    CLIP.lock().unwrap_or_else(|p| p.into_inner())
+}
 
 /// 事件循环启动时调用：有 `wl_data_device_manager` 与 seat 才建数据设备。没有的话不接管
 /// 剪贴板（回落 X11 那一路：有 XWayland 时还能用，没有就是空），拖入不可用。
@@ -472,31 +521,29 @@ pub(super) fn init(
         return;
     };
     let device = manager.get_data_device(seat, qh, ());
-    CLIP.with(|c| {
-        *c.borrow_mut() = Some(Clip {
-            conn: conn.clone(),
-            qh: qh.clone(),
-            manager,
-            device,
-            token: process_token(),
-            serial: 0,
-            focused: false,
-            owner: Owner::default(),
-            sources: Vec::new(),
-            selection: None,
-            sel: Sel::Empty,
-            sends: Vec::new(),
-            last_set: None,
-            warned_rejected: false,
-        })
+    *clip() = Some(Clip {
+        conn: conn.clone(),
+        qh: qh.clone(),
+        manager,
+        device,
+        token: process_token(),
+        serial: 0,
+        focused: false,
+        owner: Owner::default(),
+        sources: Vec::new(),
+        selection: None,
+        sel: Sel::Empty,
+        sends: Vec::new(),
+        last_set: None,
+        warned_rejected: false,
     });
     ACTIVE.store(true, Ordering::Relaxed);
 }
 
 /// 事件循环退出时调用：放掉协议对象；之后的剪贴板读写回到「没在用」。
 pub(super) fn shutdown() {
-    CLIP.with(|c| *c.borrow_mut() = None);
     ACTIVE.store(false, Ordering::Relaxed);
+    *clip() = None;
 }
 
 /// 记下一次输入事件的 serial。
@@ -510,26 +557,18 @@ pub(super) fn note_focus(focused: bool) {
 }
 
 fn with_local(f: impl FnOnce(&mut Clip)) {
-    CLIP.with(|c| {
-        if let Some(c) = c.borrow_mut().as_mut() {
-            f(c);
-        }
-    });
+    if let Some(c) = clip().as_mut() {
+        f(c);
+    }
 }
 
-/// 外层 `None` = Wayland 剪贴板没在用，调用方走 X11。内层 `None` = 在用，但不在界面线程上。
+/// 外层 `None` = Wayland 剪贴板没在用，调用方走 X11。内层 `None` = 刚好在关闭（与
+/// `shutdown` 竞争），当空处理。
 fn with_clip<R>(f: impl FnOnce(&mut Clip) -> R) -> Option<Option<R>> {
     if !ACTIVE.load(Ordering::Relaxed) {
         return None;
     }
-    Some(CLIP.with(|c| {
-        let mut c = c.borrow_mut();
-        // 一次性诊断走 stderr（同「找不到 libxkbcommon」）：没装 log 后端的应用也要看得见。
-        if c.is_none() && !OFF_THREAD_WARNED.swap(true, Ordering::Relaxed) {
-            eprintln!("[windui] Wayland 下剪贴板只能在界面线程上读写（其它线程的读写当空处理）");
-        }
-        c.as_mut().map(f)
-    }))
+    Some(clip().as_mut().map(f))
 }
 
 /// 进程级的随机标记值：pid、启动时刻的纳秒数与标准库的随机哈希种子混在一起。
@@ -543,7 +582,7 @@ pub(super) fn process_token() -> u64 {
     h.finish()
 }
 
-/// Wayland 剪贴板是否在用（在用时图片读写不走 X11，也暂不支持）。
+/// Wayland 剪贴板是否在用（在用时读写都不走 X11）。
 pub(in super::super) fn active() -> bool {
     ACTIVE.load(Ordering::Relaxed)
 }
@@ -554,9 +593,12 @@ pub(in super::super) fn get_text() -> Option<Option<String>> {
         Done(Option<String>),
         Pipe(wl_data_offer::WlDataOffer, Connection),
     }
-    // 借用只在取值时持有：读管道期间不占着 thread-local。
+    // 锁只在取值时持有：读管道期间不占着。
     let job = with_clip(|c| match c.owner.plan(c.sel) {
-        ReadPlan::Local(id) => Job::Done(c.source_text(id).map(|t| t.to_string())),
+        ReadPlan::Local(id) => Job::Done(match c.source_payload(id) {
+            Some(Payload::Text(t)) => Some(t.to_string()),
+            _ => None,
+        }),
         ReadPlan::Empty => Job::Done(None),
         ReadPlan::Pipe => match &c.selection {
             Some(o) => Job::Pipe(o.clone(), c.conn.clone()),
@@ -574,13 +616,69 @@ pub(in super::super) fn get_text() -> Option<Option<String>> {
                 log::debug!("剪贴板内容没有文本格式");
                 return Some(None);
             };
-            receive(&conn, &offer, mime).map(|b| decode(&b, enc))
+            // 读到空当作没读到：其它线程拿着 offer 去读的同时界面线程可能刚因选区更替把它销毁，
+            // `receive` 落在死对象上、管道立刻 EOF——那不是剪贴板真为空。
+            receive(&conn, &offer, mime)
+                .filter(|b| !b.is_empty())
+                .map(|b| decode(&b, enc))
         }
     })
 }
 
+/// 读剪贴板图片（PNG）。`None` = Wayland 剪贴板没在用，调用方走 X11；在用时一律 `Some`。
+pub(in super::super) fn get_image() -> Option<Option<crate::render::DecodedImage>> {
+    enum Job {
+        Done(Option<Arc<[u8]>>),
+        Pipe(wl_data_offer::WlDataOffer, Connection),
+    }
+    let job = with_clip(|c| match c.owner.plan(c.sel) {
+        ReadPlan::Local(id) => Job::Done(match c.source_payload(id) {
+            Some(Payload::Png(b)) => Some(b),
+            _ => None,
+        }),
+        ReadPlan::Empty => Job::Done(None),
+        ReadPlan::Pipe => match &c.selection {
+            Some(o) => Job::Pipe(o.clone(), c.conn.clone()),
+            None => Job::Done(None),
+        },
+    })?;
+    let Some(job) = job else {
+        return Some(None);
+    };
+    let png: Option<Vec<u8>> = match job {
+        Job::Done(b) => b.map(|b| b.to_vec()),
+        Job::Pipe(offer, conn) => {
+            let mimes = offer_mimes(&offer);
+            match mimes.iter().find(|m| m.eq_ignore_ascii_case(PNG_MIME)) {
+                Some(m) => receive(&conn, &offer, m),
+                None => {
+                    log::debug!("剪贴板内容没有 PNG 格式");
+                    None
+                }
+            }
+        }
+    };
+    Some(png.and_then(|b| crate::platform::clip_image::png_to_rgba(&b)))
+}
+
 /// 写剪贴板文本。返回 `false` = Wayland 剪贴板没在用，调用方走 X11。
 pub(in super::super) fn set_text(text: &str) -> bool {
+    set_payload(Payload::Text(Arc::from(text)))
+}
+
+/// 写剪贴板图片（编码成 PNG）。外层 `None` = Wayland 剪贴板没在用，调用方走 X11；内层为
+/// 是否写成（编码失败为 `false`）。
+pub(in super::super) fn set_image(img: &crate::render::DecodedImage) -> Option<bool> {
+    if !active() {
+        return None;
+    }
+    let Some(png) = crate::platform::clip_image::rgba_to_png(img) else {
+        return Some(false);
+    };
+    Some(set_payload(Payload::Png(Arc::from(png))))
+}
+
+fn set_payload(payload: Payload) -> bool {
     with_clip(|c| {
         if let Some(id) = reuse_source(c.last_set, c.serial, c.owner.current, |i| c.owner.synced(i))
         {
@@ -589,24 +687,32 @@ pub(in super::super) fn set_text(text: &str) -> bool {
                 .iter()
                 .filter_map(|s| s.data::<SourceData>())
                 .find(|d| d.id == id);
+            // 只能改写同类内容：source 声明过的 MIME 改不了（文本换图片得发新请求）。同一 serial
+            // 的第二次 `set_selection` 会被 weston 丢掉（见 `reuse_source`），那时本地认定在
+            // `sync` 回来后判为被拒、读回到实际选区——同一回调里先复制文本再复制图片在 weston 上
+            // 只有前一次生效。
             if let Some(d) = data {
-                match d.text.lock() {
-                    Ok(mut t) => *t = Arc::from(text),
-                    Err(p) => *p.into_inner() = Arc::from(text),
+                let mut cur = match d.data.lock() {
+                    Ok(t) => t,
+                    Err(p) => p.into_inner(),
+                };
+                if cur.same_kind(&payload) {
+                    *cur = payload;
+                    return;
                 }
-                return;
             }
         }
         let id = c.owner.set(c.serial);
         c.last_set = Some((id, c.serial));
+        let mimes = payload.mimes();
         let source = c.manager.create_data_source(
             &c.qh,
             SourceData {
                 id,
-                text: Mutex::new(Arc::from(text)),
+                data: Mutex::new(payload),
             },
         );
-        for m in OFFER_MIMES {
+        for m in mimes {
             source.offer(m.to_string());
         }
         source.offer(marker(c.token, id));
@@ -615,7 +721,7 @@ pub(in super::super) fn set_text(text: &str) -> bool {
         // 旧 source 不在这里销毁：等合成器 `cancelled` 或新选区确认（期间别人对旧选区的读取
         // 照常应答）。
         c.sources.push(source);
-        // 界面线程随后回到事件循环才 flush；这里先送出，别的应用立刻就能读到。
+        // 先送出，别的应用立刻就能读到（界面线程上调用时，事件循环稍后也会 flush）。
         let _ = c.conn.flush();
     })
     .is_some()
@@ -725,9 +831,9 @@ fn read_until_eof(rd: &mut File, deadline: Instant) -> Option<Vec<u8>> {
     }
 }
 
-/// 应答一次 `send`（`text` 是那个 source 自己的文本——被取代、尚未 `cancelled` 的旧 source
+/// 应答一次 `send`（`data` 是那个 source 自己的内容——被取代、尚未 `cancelled` 的旧 source
 /// 也照它当时的内容答）：先写一轮，写不完的挂起等 `poll`。
-fn on_send(text: Arc<str>, fd: OwnedFd) {
+fn on_send(data: Payload, fd: OwnedFd) {
     let file = File::from(fd);
     if let Err(e) = super::super::sys::set_nonblocking(&file) {
         log::warn!("剪贴板应答 fd 设为非阻塞失败：{e}");
@@ -735,7 +841,7 @@ fn on_send(text: Arc<str>, fd: OwnedFd) {
     }
     let mut out = Outgoing {
         file,
-        data: text,
+        data,
         written: 0,
         progress: Instant::now(),
     };
@@ -747,7 +853,7 @@ fn on_send(text: Arc<str>, fd: OwnedFd) {
 impl Outgoing {
     /// 尽量多写。返回 `true` = 结束（写完或出错），可以关 fd 了。
     fn pump(&mut self) -> bool {
-        let bytes = self.data.as_bytes();
+        let bytes = self.data.bytes();
         while self.written < bytes.len() {
             match self.file.write(&bytes[self.written..]) {
                 Ok(0) => return true,
@@ -767,15 +873,13 @@ impl Outgoing {
 
 /// 还有未写完的应答时，事件循环要等可写的 fd，以及最早的放弃时刻。
 pub(super) fn pending_sends() -> (Vec<RawFd>, Option<Instant>) {
-    CLIP.with(|c| {
-        let c = c.borrow();
-        let Some(c) = c.as_ref() else {
-            return (Vec::new(), None);
-        };
-        let fds = c.sends.iter().map(|o| o.file.as_raw_fd()).collect();
-        let deadline = c.sends.iter().map(|o| o.progress + SEND_STALL).min();
-        (fds, deadline)
-    })
+    let c = clip();
+    let Some(c) = c.as_ref() else {
+        return (Vec::new(), None);
+    };
+    let fds = c.sends.iter().map(|o| o.file.as_raw_fd()).collect();
+    let deadline = c.sends.iter().map(|o| o.progress + SEND_STALL).min();
+    (fds, deadline)
 }
 
 /// 事件循环每轮调用：接着写挂起的应答，写完或卡住太久的关掉。
@@ -790,7 +894,7 @@ pub(super) fn pump_sends() {
                     "剪贴板读取方 {} 秒没有读取，放弃应答（已写 {}/{} 字节）",
                     SEND_STALL.as_secs(),
                     o.written,
-                    o.data.len()
+                    o.data.bytes().len()
                 );
                 return false;
             }
@@ -846,7 +950,12 @@ impl Dispatch<wl_data_source::WlDataSource, SourceData> for Wl {
         _: &QueueHandle<Self>,
     ) {
         match event {
-            wl_data_source::Event::Send { fd, .. } => on_send(data.text(), fd),
+            wl_data_source::Event::Send { mime_type, fd } => {
+                // 不该回的格式：直接关掉 fd，对方读到空。
+                if let Some(p) = data.payload().answer(&mime_type) {
+                    on_send(p, fd);
+                }
+            }
             // 选区被别人（或我们自己的新 source）取代。
             wl_data_source::Event::Cancelled => {
                 let mut ours = false;
@@ -1169,6 +1278,25 @@ fn set_accept(d: &mut DropTarget, accept: bool, force: bool) {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn payload_answers_only_its_own_formats() {
+        let text = Payload::Text(Arc::from("hi"));
+        let png = Payload::Png(Arc::from(&b"\x89PNG"[..]));
+        // 文本对声明过的各种文本 MIME 都回 UTF-8，不回私有标记。
+        assert_eq!(text.answer("UTF8_STRING").unwrap().bytes(), b"hi");
+        assert_eq!(text.answer("text/plain").unwrap().bytes(), b"hi");
+        assert!(text.answer(&marker(7, 1)).is_none());
+        // PNG 只回 image/png（大小写不敏感），别的格式一律不回。
+        assert_eq!(png.answer("image/PNG").unwrap().bytes(), b"\x89PNG");
+        assert!(png.answer("text/plain").is_none());
+        assert!(png.answer(&marker(7, 1)).is_none());
+        assert_eq!(png.mimes(), &[PNG_MIME]);
+        assert_eq!(text.mimes(), &OFFER_MIMES);
+        // 同类才能就地改写上一个 source。
+        assert!(text.same_kind(&Payload::Text(Arc::from("x"))));
+        assert!(!text.same_kind(&png));
+    }
 
     fn v(items: &[&str]) -> Vec<String> {
         items.iter().map(|s| s.to_string()).collect()

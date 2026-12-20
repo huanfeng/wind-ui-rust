@@ -10,8 +10,8 @@
 //! 通道交互。
 //!
 //! 图片：X11 下读写 `image/png` target（PNG 编解码见 [`crate::platform::clip_image`]）；
-//! 读取支持 INCR 分段（截图工具给出的 PNG 常超过单请求上限）。原生 Wayland 不支持图片
-//! （`get_image` / `set_image` 走默认实现）。
+//! 读取支持 INCR 分段（截图工具给出的 PNG 常超过单请求上限）。原生 Wayland 下同样交换
+//! `image/png`，由 `wayland::data` 处理。
 //!
 //! 已知限制：读文本不支持 INCR 分段传输（读超过服务器单请求上限的大段文本会得到空）；
 //! 写图片受服务器单请求上限（BIG-REQUESTS 下通常 16MB）约束，超限则对方读到空。
@@ -56,8 +56,8 @@ impl ClipboardProvider for LinuxClipboard {
     }
     fn get_image(&self) -> Option<DecodedImage> {
         #[cfg(feature = "wayland")]
-        if super::wayland::clipboard_active() {
-            return None; // 原生 Wayland 暂不支持图片
+        if let Some(r) = super::wayland::clipboard_get_image() {
+            return r;
         }
         let (tx, rx) = mpsc::channel();
         send(Req::GetPng(tx))?;
@@ -71,8 +71,8 @@ impl ClipboardProvider for LinuxClipboard {
     }
     fn set_image(&self, img: &DecodedImage) -> bool {
         #[cfg(feature = "wayland")]
-        if super::wayland::clipboard_active() {
-            return false;
+        if let Some(ok) = super::wayland::clipboard_set_image(img) {
+            return ok;
         }
         match rgba_to_png(img) {
             Some(png) => send(Req::Set(Content::Png(png))).is_some(),

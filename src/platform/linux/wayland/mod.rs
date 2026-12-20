@@ -83,7 +83,8 @@ use shm::{create_buffer, write_pixels, Damage, ShmBuffer, ShmSlots};
 use xkb::Xkb;
 
 pub(super) use data::{
-    active as clipboard_active, get_text as clipboard_get, set_text as clipboard_set,
+    get_image as clipboard_get_image, get_text as clipboard_get, set_image as clipboard_set_image,
+    set_text as clipboard_set,
 };
 pub(super) use drag_out::{active as drag_active, drag_files_with};
 
