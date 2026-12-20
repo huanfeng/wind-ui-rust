@@ -37,7 +37,7 @@ fn main() {
             TrayMenuItem::item("退出", |ctx| ctx.quit()),
         ]);
 
-    let mut app = App::new("全局热键", 420, 300)
+    let mut app = App::new("全局热键", 420, 340)
         .icon(brand_icon())
         .app_id("io.github.windui.examples.Hotkey")
         .install_desktop_entry()
