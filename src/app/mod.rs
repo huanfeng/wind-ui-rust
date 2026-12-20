@@ -1381,12 +1381,17 @@ impl App {
 
     /// 窗口/应用图标。
     ///
-    /// 两平台都只写这一行，但落点不同——这是系统模型的差异，不是实现偷懒：
+    /// 各平台都只写这一行，但落点不同——这是系统模型的差异，不是实现偷懒：
     /// - **Windows**：`WM_SETICON` 设到窗口上，标题栏、Alt-Tab、任务栏各自取所需尺寸。
     ///   窗口类本身还会从 exe 资源里加载图标（打包工具注入的 `MAINICON`，或 `.rc` 烙入的
     ///   占位图），本方法覆盖它。
     /// - **macOS**：NSWindow 没有"窗口图标"这个概念，落到**应用级** Dock 图标上；
     ///   多窗口时最后设置的那个生效。
+    /// - **Linux X11**：`_NET_WM_ICON` 设到窗口上。
+    /// - **Linux 原生 Wayland**：合成器有 `xdg-toplevel-icon-v1`（KDE Plasma 6.1+ 等）时交给它；
+    ///   没有时（GNOME、Deepin Treeland）任务栏与 Alt-Tab 只认与 [`Self::app_id`] 同名的
+    ///   `.desktop` 里的 `Icon=`——由安装包装，或打开 [`Self::install_desktop_entry`] 让 windui
+    ///   连图标一起写出。
     ///
     /// **尺寸由平台决定，不由调用方定死**：系统在不同场合要不同像素数（150% 缩放下
     /// 标题栏要 24、任务栏要 48；200% 下要 32 与 64），窗口在显示器之间拖动导致 DPI
@@ -2233,10 +2238,16 @@ impl App {
     }
 
     /// 启动时若系统里找不到 `<app_id>.desktop`，在 `~/.local/share/applications/` 写一个
-    /// 最小的（`NoDisplay=true`，不进应用菜单；`Exec` 指向当前可执行文件）。**已存在时不碰**，
-    /// 无论它在用户目录还是系统目录。仅 Linux，其它平台什么都不做。
+    /// 最小的（`NoDisplay=true`，不进应用菜单；`Exec` 指向当前可执行文件）。设了 [`Self::icon`]
+    /// 时把它画成 256 像素的 PNG 存到 `~/.local/share/windui/icons/<app_id>.png`，并写进 `Icon=`。
+    /// 仅 Linux，其它平台什么都不做。
     ///
-    /// 原生 Wayland 下全局热键需要这个文件（见 [`Self::hotkey`]）。正式发行的应用应由安装包
+    /// **别人的不碰**：应用自己装的、系统目录里的、或用户目录里不是 windui 写的同名文件，一律
+    /// 原样保留。windui 写的条目带 `X-Windui-Generated=true`，之后启动时内容有变（可执行文件
+    /// 挪了位置、换了图标）会重写。
+    ///
+    /// 原生 Wayland 下全局热键需要这个文件（见 [`Self::hotkey`]）；没有 `xdg-toplevel-icon-v1`
+    /// 的桌面（GNOME、Deepin Treeland）上窗口图标也靠它。正式发行的应用应由安装包
     /// 装 `.desktop`（带图标与本地化名称）；这个开关给免安装运行的程序与开发期用——它会在
     /// 用户目录留下一个文件，故默认关闭、须显式打开。
     pub fn install_desktop_entry(mut self) -> Self {

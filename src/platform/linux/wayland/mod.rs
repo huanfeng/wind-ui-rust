@@ -44,6 +44,7 @@ mod input;
 mod scale;
 mod shm;
 mod text_input;
+mod toplevel_icon;
 mod xkb;
 
 use std::os::fd::AsRawFd;
@@ -135,6 +136,8 @@ struct Globals {
     data_manager: Option<wl_data_device_manager::WlDataDeviceManager>,
     /// 输出的逻辑位置与大小（`xdg-output`）；没有时 `monitors()` 退回 `wl_output` 的信息。
     xdg_output: Option<ZxdgOutputManagerV1>,
+    /// 窗口图标（`xdg-toplevel-icon-v1`，KDE 6.1+ 等）；没有时图标只能靠 `.desktop`。
+    toplevel_icon: Option<wayland_protocols::xdg::toplevel_icon::v1::client::xdg_toplevel_icon_manager_v1::XdgToplevelIconManagerV1>,
     outputs: Vec<Output>,
 }
 
@@ -192,7 +195,7 @@ pub(super) fn connect() -> Result<Session, String> {
     // v8 起有 axis_value120（高精度滚轮）；v5 起有 pointer frame。
     let seat = globals.bind(&qh, 1..=8, ()).ok();
     // 诊断开关：`WINDUI_WAYLAND_DISABLE=viewporter,fractional-scale,cursor-shape,text-input,
-    // xdg-decoration,xdg-dialog,xdg-activation,xdg-output`（逗号分隔）
+    // xdg-decoration,xdg-dialog,xdg-activation,xdg-output,xdg-toplevel-icon`（逗号分隔）
     // 假装合成器没有这些协议，在新合成器上也能走一遍回退路径（GNOME 42 就没有前三个）。
     let disabled = std::env::var("WINDUI_WAYLAND_DISABLE").unwrap_or_default();
     let off = |name: &str| disabled.split(',').any(|d| d.trim() == name);
@@ -227,6 +230,10 @@ pub(super) fn connect() -> Result<Session, String> {
         .filter(|_| !off("text-input"));
     // v3 起有拖放动作协商（set_actions / finish）。
     let data_manager = globals.bind(&qh, 1..=3, ()).ok();
+    let toplevel_icon = globals
+        .bind(&qh, 1..=1, toplevel_icon::IconSizes::default())
+        .ok()
+        .filter(|_| !off("xdg-toplevel-icon"));
     let registry = globals.registry().clone();
     let xdg_output = globals
         .bind(&qh, 1..=3, ())
@@ -255,6 +262,7 @@ pub(super) fn connect() -> Result<Session, String> {
             dialog,
             activation,
             xdg_output,
+            toplevel_icon,
             outputs,
         },
     })
@@ -400,6 +408,8 @@ struct Role {
     deco: Option<wayland_protocols::xdg::decoration::zv1::client::zxdg_toplevel_decoration_v1::ZxdgToplevelDecorationV1>,
     /// 模态子窗的 `xdg_dialog_v1`（有协议时）：同样先于 `top` 销毁。
     dialog: Option<wayland_protocols::xdg::dialog::v1::client::xdg_dialog_v1::XdgDialogV1>,
+    /// 已交给合成器的窗口图标：首个 configure 后销毁（`toplevel_icon.rs`）。
+    icon: Option<toplevel_icon::Pending>,
 }
 
 impl Role {
@@ -409,6 +419,9 @@ impl Role {
         }
         if let Some(d) = self.dialog {
             d.destroy();
+        }
+        if let Some(i) = self.icon {
+            i.destroy();
         }
         self.top.destroy();
         self.xdg.destroy();
@@ -460,6 +473,8 @@ struct Win {
     role: Option<Role>,
     /// 当前标题：重建角色时要重设。
     title: String,
+    /// 窗口图标：每次建角色时交给合成器（有 `xdg-toplevel-icon-v1` 时）。
+    icon: Option<crate::icon::IconSource>,
     /// 尺寸约束（逻辑像素），重建角色时重设。
     min_size: Option<(i32, i32)>,
     max_size: Option<(i32, i32)>,
@@ -692,9 +707,6 @@ impl Wl {
         // xdg_toplevel.set_max_size 里某轴为 0 即「该轴不限」，与 `size_limits` 同口径。
         let limits = cfg.size_limits();
         let (min_size, max_size) = (limits.min, limits.max);
-        if cfg.icon.is_some() {
-            log::debug!("Wayland 后端尚未接窗口图标（xdg-toplevel-icon），图标被忽略");
-        }
         // 首帧的缩放只能猜：强制值，否则只有一块屏时用它的 scale，都没有按 1。
         // 进了输出 / 收到首选缩放后按实际值重排（`update_scale`）。
         let guess = scale::pick(scale::Sources {
@@ -711,6 +723,7 @@ impl Wl {
             surface,
             role: None,
             title: cfg.title.clone(),
+            icon: cfg.icon.clone(),
             min_size,
             max_size,
             logical,
@@ -853,6 +866,17 @@ impl Wl {
             }
             _ => None,
         };
+        let icon = match (&self.g.toplevel_icon, &self.windows[i].icon) {
+            (Some(m), Some(src)) => toplevel_icon::apply(
+                m,
+                &self.g.shm,
+                &self.qh,
+                &top,
+                src,
+                self.windows[i].scale.factor,
+            ),
+            _ => None,
+        };
         let bar = self.bar_logical(i);
         let w = &mut self.windows[i];
         if let Some((mw, mh)) = csd::min_with_bar(w.min_size, bar) {
@@ -883,6 +907,7 @@ impl Wl {
             top,
             deco,
             dialog,
+            icon,
         });
     }
 
@@ -1317,6 +1342,10 @@ impl Wl {
         };
         role.xdg.ack_configure(serial);
         let first = !std::mem::replace(&mut w.configured, true);
+        // 合成器回 configure 时已处理过带 `set_icon` 的那次提交：图标对象与缓冲可以放了。
+        if let Some(i) = w.role.as_mut().and_then(|r| r.icon.take()) {
+            i.destroy();
+        }
         w.must_commit = true;
         w.needs_paint = true;
         let Some(((lw, lh), st)) = w.pending.take() else {

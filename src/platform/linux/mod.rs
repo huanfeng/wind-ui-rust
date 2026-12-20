@@ -82,7 +82,7 @@ pub(crate) fn run(
     }
     host::set_app_id(cfg.app_id.as_deref());
     if cfg.install_desktop_entry {
-        match desktop_entry::ensure(&host::app_id(), &cfg.title) {
+        match desktop_entry::ensure(&host::app_id(), &cfg.title, cfg.icon.as_ref()) {
             Ok(Some(p)) => log::info!("写入了 {}", p.display()),
             Ok(None) => {}
             Err(e) => eprintln!("[windui] 写 {}.desktop 失败：{e}", host::app_id()),
