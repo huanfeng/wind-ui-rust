@@ -5,6 +5,12 @@
 
 ## [Unreleased]
 
+## [0.41.0] - 2026-12-21
+
+### 预告
+
+- **下个版本起，Wayland 会话默认走原生 Wayland 后端**：未设 `WINDUI_BACKEND` 时，有 `WAYLAND_DISPLAY` / `WAYLAND_SOCKET` 就优先原生后端，连不上再回退 X11（经 XWayland）。本版已补齐切换前的几项差距（托盘与常驻、全局热键、文件拖出、窗口图标、图片剪贴板、跨线程剪贴板），并在 GNOME 50、KDE Plasma 6.6、Deepin 25 Treeland 上实测。想先试的设 `WINDUI_BACKEND=wayland`；切换后要继续走 XWayland 的设 `WINDUI_BACKEND=x11`。两条路仍有的差异（窗口坐标与居中、GNOME 上自绘标题栏的外观、全局热键需 `.desktop` 与用户批准等）见 `docs/LINUX_PORTING.md` §8.1。
+
 ### 新增
 
 - **工作量计数 `WorkStats`**：`Tree::work_stats()` 累计整树布局次数、节点 measure / arrange / paint 次数与布局期文字测量次数，`WorkStats::since` 取两次快照之差。用来在测试里断言「做了多少活」而不是耗时（耗时在 CI 上抖，次数确定）。框架自己的预算测试守着「无动画的界面若干帧后宿主不再请求续帧」与「悬停不重排、按键至多一次整树重排且走局部重绘」。`WINDUI_PROF=1` 的每帧画像也带上这组计数。
@@ -3504,7 +3510,8 @@
 - **windows-rs 0.58 → 0.62 迁移**：`implement` 宏改由 `windows-core` 提供；可空句柄参数
   语义化为 `Option<T>`；`BOOL` 迁至 `windows::core`；COM 实现入参 `Option<&T>` → `Ref<'_, T>`。
 
-[Unreleased]: https://github.com/huanfeng/wind-ui-rust/compare/v0.40.0...HEAD
+[Unreleased]: https://github.com/huanfeng/wind-ui-rust/compare/v0.41.0...HEAD
+[0.41.0]: https://github.com/huanfeng/wind-ui-rust/compare/v0.40.0...v0.41.0
 [0.40.0]: https://github.com/huanfeng/wind-ui-rust/compare/v0.39.1...v0.40.0
 [0.39.1]: https://github.com/huanfeng/wind-ui-rust/compare/v0.39.0...v0.39.1
 [0.39.0]: https://github.com/huanfeng/wind-ui-rust/compare/v0.38.0...v0.39.0
