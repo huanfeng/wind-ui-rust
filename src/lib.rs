@@ -6,6 +6,11 @@
 // 图形绘制 API 以标量坐标传参（x,y,w,h,radius,width,paint）是有意设计，放宽该 lint。
 #![allow(clippy::too_many_arguments)]
 
+// 单测会直接编译 `examples/` 里的配方源码（见 `app::smooth_wheel_tests`），那里按下游写法
+// 引用 `windui::…`，故让本 crate 认得自己的名字。
+#[cfg(test)]
+extern crate self as windui;
+
 pub mod accessibility;
 /// 本 crate 的版本号（取自 `Cargo.toml`），供应用的「关于」页显示所用框架版本。
 ///

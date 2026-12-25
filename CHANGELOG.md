@@ -5,6 +5,10 @@
 
 ## [Unreleased]
 
+### 新增
+
+- **滚轮缓动配方**：`examples/smooth_wheel.rs` 与可整份拷走的 `examples/common/smooth_wheel.rs`，在滚动容器内侧包一层控件，只用现有公开 API 给鼠标滚轮加平滑过渡；内建滚轮行为不变。API 指南 §6.4 讲清了扩展点、整数偏移与延迟的边界。
+
 ### 变更
 
 - **触摸惯性遵守动效档位**（仅 Windows 触摸屏）：`MotionLevel::Reduced` 保留松手滑行、撞界不再回弹；`Off` 松手即停。此前两档下惯性与回弹都照常播放。

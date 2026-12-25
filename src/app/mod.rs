@@ -67,6 +67,8 @@ mod presence_tests;
 #[cfg(test)]
 mod shared_state_tests;
 #[cfg(test)]
+mod smooth_wheel_tests;
+#[cfg(test)]
 mod switch_tests;
 #[cfg(test)]
 mod tab_scroll_tests;
