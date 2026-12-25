@@ -1423,7 +1423,8 @@ impl Widget for MyToggle {
 ### 6.4 滚动与触摸
 `Element::scroll()` 内的内容超出视口时可滚动。已内建：
 - 鼠标滚轮、拖拽滚动条
-- **触摸**：直接手指滑动、松手惯性滑行、撞界轻微回弹（见 DESIGN.md / 跨平台缝合）
+- **触摸**：直接手指滑动、松手惯性滑行、撞界轻微回弹（见 DESIGN.md / 跨平台缝合）。遵守动效档位：
+  `Reduced` 只滑行不回弹，`Off` 松手即停（macOS 触控板的动量由系统给，不受此影响）
 
 第三方无需做任何事，把可滚内容放进 `scroll()` 即可。
 
@@ -3020,6 +3021,7 @@ self.knob.set(tr);
 
 **动效档位**（`MotionLevel`）：`Full` 全开；`Reduced` 只让**位移类**补间（构造时标了
 `.movement()` 的：位置、尺寸、展开高度）瞬时到位，颜色与透明度渐变保留；`Off` 全部瞬时收敛、不续帧。
+触摸惯性同样遵守：`Reduced` 只滑行不回弹，`Off` 松手即停。
 默认随系统：系统要求减弱动效（Windows「显示动画」关、macOS「减弱动态效果」开、GNOME
 `enable-animations` 关）时落到 `App::reduced_motion(..)` 指定的档位，默认 `Reduced`；不要求时 `Full`。
 

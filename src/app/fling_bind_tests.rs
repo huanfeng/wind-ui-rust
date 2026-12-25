@@ -30,6 +30,7 @@ impl Clock {
 }
 impl Drop for Clock {
     fn drop(&mut self) {
+        anim::set_motion_level(anim::MotionLevel::Full);
         anim::pin_clock(None);
     }
 }
@@ -91,4 +92,47 @@ fn fling_continues_from_external_write() {
     }
     let y_end = scroll_y(&h);
     assert_eq!(pos.get(), y_end, "结束后信号 == 容器终值");
+}
+
+/// 快速上滑直到停下，返回（终点偏移, 途中最大越界偏移）。`switch_to`：撞界回弹开始后换到该档位。
+fn fling_to_end(level: anim::MotionLevel, switch_to: Option<anim::MotionLevel>) -> (i32, i32) {
+    let mut h = host(signal(0i32));
+    let clock = Clock::new();
+    anim::set_motion_level(level);
+    render(&mut h);
+    let started = h.begin_fling(Point::new(50, 50), Axis::Vertical, -3.0);
+    assert_eq!(started, level != anim::MotionLevel::Off);
+    let root = h.tree.root.unwrap();
+    let mut max_over = 0;
+    for i in 1..=90 {
+        clock.at(1_000 + i * 16);
+        render(&mut h);
+        let over = h.tree.get(root).unwrap().over_scroll.abs();
+        max_over = max_over.max(over);
+        if let (true, Some(l)) = (over > 0, switch_to) {
+            anim::set_motion_level(l);
+        }
+    }
+    assert_eq!(
+        h.tree.get(root).unwrap().over_scroll,
+        0,
+        "停下后越界偏移归零"
+    );
+    assert!(!h.wants_animation(), "停下后不再续帧");
+    (scroll_y(&h), max_over)
+}
+
+/// 惯性遵守动效档位：全开滑到头并回弹；减弱只滑不弹；关闭则松手即停。
+#[test]
+fn fling_respects_motion_level() {
+    use anim::MotionLevel::*;
+    let (y, over) = fling_to_end(Full, None);
+    assert_eq!(y, 200);
+    assert!(over > 0, "全开应有回弹");
+    assert_eq!(fling_to_end(Reduced, None), (200, 0));
+    assert_eq!(fling_to_end(Off, None), (0, 0));
+    // 回弹途中切到减弱：就地归位，不残留偏移。
+    let (y, over) = fling_to_end(Full, Some(Reduced));
+    assert_eq!(y, 200);
+    assert!(over > 0);
 }

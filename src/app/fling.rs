@@ -5,6 +5,9 @@
 //!
 //! 一次手势只沿一个轴：平台层在越过拖动阈值时按位移较大的一边锁定方向，平移与松手后的
 //! 惯性都沿这个轴。
+//!
+//! 动效档位（[`MotionLevel`](crate::anim::MotionLevel)）：`Off` 松手即停；`Reduced` 保留滑行
+//! （它是手势的延续，由用户的手速决定），撞界直接停住、不回弹。
 
 use crate::core::NodeId;
 use crate::geometry::Point;
@@ -87,6 +90,15 @@ impl UiHost {
             return;
         };
         let (node, axis, phase, last) = (f.node, f.axis, f.phase, f.last_ms);
+        // 途中换了动效档位：不该再有的那段就地收尾。
+        let allowed = match phase {
+            FlingPhase::Glide => crate::anim::enabled(),
+            FlingPhase::Bounce => crate::anim::movement_enabled(),
+        };
+        if !allowed {
+            self.clear_fling();
+            return;
+        }
         // 首帧用标称帧长起步；其后按真实间隔，长停滞（最小化/卡顿）直接结算防巨跳。
         let dt = match last {
             None => 16,
@@ -125,7 +137,7 @@ impl UiHost {
                 if hit {
                     // 撞界 → 按撞界速度给一个小幅越界偏移，转入回弹。
                     let impulse = (-vel * BOUNCE_GAIN).clamp(-MAX_BOUNCE, MAX_BOUNCE);
-                    if impulse.abs() < 1.0 {
+                    if impulse.abs() < 1.0 || !crate::anim::movement_enabled() {
                         self.tree.set_over_scroll(node, axis, 0);
                         self.scroll.active = None;
                     } else {
@@ -191,8 +203,8 @@ impl UiHost {
     pub(super) fn begin_fling(&mut self, pos: Point, axis: Axis, v: f32) -> bool {
         // 复位任何残留惯性/回弹偏移，再决定是否启动新的。
         self.clear_fling();
-        // 菜单激活时不滑。
-        if self.menu.is_open() {
+        // 菜单激活、或动效全关时不滑。
+        if self.menu.is_open() || !crate::anim::enabled() {
             return false;
         }
         // 释放速度过低 → 视为缓慢拖放，不进入惯性。
