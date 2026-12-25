@@ -5,6 +5,8 @@
 
 ## [Unreleased]
 
+## [0.41.1] - 2026-12-25
+
 ### 新增
 
 - **滚轮缓动配方**：`examples/smooth_wheel.rs` 与可整份拷走的 `examples/common/smooth_wheel.rs`，在滚动容器内侧包一层控件，只用现有公开 API 给鼠标滚轮加平滑过渡；内建滚轮行为不变。API 指南 §6.4 讲清了扩展点、整数偏移与延迟的边界。
@@ -3518,7 +3520,8 @@
 - **windows-rs 0.58 → 0.62 迁移**：`implement` 宏改由 `windows-core` 提供；可空句柄参数
   语义化为 `Option<T>`；`BOOL` 迁至 `windows::core`；COM 实现入参 `Option<&T>` → `Ref<'_, T>`。
 
-[Unreleased]: https://github.com/huanfeng/wind-ui-rust/compare/v0.41.0...HEAD
+[Unreleased]: https://github.com/huanfeng/wind-ui-rust/compare/v0.41.1...HEAD
+[0.41.1]: https://github.com/huanfeng/wind-ui-rust/compare/v0.41.0...v0.41.1
 [0.41.0]: https://github.com/huanfeng/wind-ui-rust/compare/v0.40.0...v0.41.0
 [0.40.0]: https://github.com/huanfeng/wind-ui-rust/compare/v0.39.1...v0.40.0
 [0.39.1]: https://github.com/huanfeng/wind-ui-rust/compare/v0.39.0...v0.39.1
