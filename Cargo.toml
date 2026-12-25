@@ -113,7 +113,7 @@ windows-core = "0.62"
 raw-window-handle = "0.6"
 # D2D 几何/画刷端点用 Matrix3x2/Vector2（windows 0.62 已把数值类型拆到 windows-numerics）。
 windows-numerics = "0.3"
-windows = { version = "0.62", features = [
+windows = { version = "0.101", features = [
     "Win32_Foundation",
     "Win32_Globalization",
     "Win32_Graphics_Gdi",
